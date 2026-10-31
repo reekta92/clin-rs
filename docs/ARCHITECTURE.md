@@ -2,6 +2,12 @@
 
 Overview of clin-rs system architecture — view state machine, event loop, rendering pipeline, data flow, and threading model.
 
+## Command execution
+
+Argument definitions live in `src/cli.rs`; `src/cli/execute.rs` dispatches them before terminal initialization. Core note commands use an explicit `CommandContext`, strict non-writing config reads, and `Storage::open_existing`, without constructing `App` or starting UI workers. Terminal panic restoration and the exit watchdog start only when a TUI session runs.
+
+Document snapshots expose exact-byte SHA-256 revisions. `SavedDataWriter` acquires recovery coordination before document write coordination, then checks pending recovery while the write lock is held. It shares the same validated storage publication paths as TUI saves. CLI output and typed error mapping are owned by `src/cli/output.rs` and `src/operation.rs`. See [CLI automation](CLI.md) for the implemented surface and staged migration limits.
+
 ---
 
 ## View State Machine
@@ -69,10 +75,10 @@ Adding a `ViewMode` requires an exhaustive hint choice in `ui::footer`; drawing 
 ```
 main()
   └─ clap Cli::from_arg_matches() → Cli
-      ├─ no subcommand → session::bootstrap_app() → run_tui_session() → run_app()
+      ├─ no subcommand / tui → session::bootstrap_app() → run_tui_session() → run_app()
       ├─ --help / --version → clap output, exit
-      ├─ Command::Notes → list/new/open/cat/quick/search
-      │    └─ new opens TUI unless --body, --stdin, --no-tui, or non-terminal stdin is supplied
+      ├─ Command::Notes → explicit command context → guarded saved-data operation, exit
+      ├─ Command::Capabilities → implemented command registry, exit
       └─ Command::{Storage,Keybinds,Templates,Config,Cache} → operation, exit
 ```
 

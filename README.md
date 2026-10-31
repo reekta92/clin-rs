@@ -312,14 +312,14 @@ The included `clin.app` opens clin in Terminal and uses the application icon in 
 clin
 
 # Create a quick note
-clin notes quick "Meeting notes from today" "standup-2026-06-13"
+clin notes create standup-2026-06-13.md --body "Meeting notes from today"
 
 # Initialize templates, then create a note using its display name
 clin templates init
-clin notes new --template "Meeting Notes" "Weekly Standup"
+clin notes create --template "Meeting Notes" --title "Weekly Standup"
 
 # Open a specific note
-clin notes open "my-note"
+clin tui --open my-note.md
 ```
 
 Once inside the TUI (default preset): navigate with `j`/`k`, open notes with `Enter`, open the command palette with `:` or `Ctrl+P`, and view the graph with `Ctrl+G`. Press `?` or `F1` for help, `F2` for quick keybinds, `F3` for messages, and `F4` to switch vaults. In Editor, `Ctrl+P` toggles Markdown preview instead of opening the palette.
@@ -329,13 +329,13 @@ CLI templates render built-in and folder-local variables in the title and body. 
 Create a note from shell input without opening the TUI:
 
 ```sh
-printf 'Meeting notes\n' | clin notes new --stdin 'Meeting'
-clin notes new 'Imported' < notes.txt
+printf 'Meeting notes\n' | clin notes create meeting.md --title 'Meeting' --stdin
+clin notes create imported.md --input notes.txt
 ```
 
-Input must be UTF-8 and at most 16 MiB. `--stdin` conflicts with `--body`.
-Explicit empty stdin creates an empty body; implicitly detected empty stdin
-keeps template content. See [Editor](docs/EDITOR.md#clipboard-transport) for
+Input must be UTF-8 and at most 16 MiB. `--body`, `--input`, and `--stdin` are
+mutually exclusive. Stdin is read only with `--stdin`; creation always exits.
+See [CLI automation](docs/CLI.md) for JSON output, revision checks, and migration. See [Editor](docs/EDITOR.md#clipboard-transport) for
 native clipboard, SSH/OSC 52, tmux, and app-local fallback behavior.
 
 ---
@@ -449,12 +449,22 @@ pan_up = ["Up", "k"]
 
 ```
 clin                              Launch interactive TUI (default)
-clin notes list                   List note titles
-clin notes new [OPTIONS] [TITLE]   Create a note (--template, --folder, --body, --stdin, --no-tui)
-clin notes open <TITLE>           Open a note by title
-clin notes cat <TITLE>            Print a note's body to stdout
-clin notes quick <CONTENT> [TITLE] Quick note, then exit
-clin notes search <QUERY>         Search notes by title and content
+clin tui --open <PATH>            Launch TUI and open an explicit document
+clin capabilities --json         Inspect implemented commands and JSON support
+clin notes list                  List saved notes in deterministic path order
+clin notes get <PATH>            Read content and revision (--source, --raw)
+clin notes get --title <TITLE>   Explicit title lookup; ambiguity is an error
+clin notes create [PATH]         Create and exit (--title, --template, --folder, --body, --input, --stdin)
+clin notes replace <PATH>        Replace body/source; --if-match REVISION required
+clin notes append <PATH>         Append body content (--body, --input, --stdin)
+clin notes edit <PATH>           Edit externally against a captured baseline
+clin notes rename <PATH> <DEST>  Change filename without changing the title
+clin notes move <PATH> <DEST>    Move to an exact destination
+clin notes copy <PATH> <DEST>    Copy bytes, permissions, and dependent subnotes
+clin notes trash <PATH> --yes    Use the operating-system trash
+clin notes properties ...       Inspect/set/remove typed frontmatter properties
+clin notes tags ...             List/add/remove/set frontmatter tags
+clin notes pin set <PATH> <BOOL> Set pinned state explicitly
 
 clin storage show                 Show storage path
 clin storage set <PATH>           Set a custom (absolute) storage path

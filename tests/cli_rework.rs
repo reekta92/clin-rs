@@ -1,0 +1,617 @@
+#![allow(clippy::unwrap_used)]
+
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Vault {
+    directory: tempfile::TempDir,
+    root: PathBuf,
+    config: PathBuf,
+}
+
+impl Vault {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("vault");
+        let config = directory.path().join("config.toml");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(directory.path().join("tmp")).unwrap();
+        fs::write(&config, "# keep config unchanged\n").unwrap();
+        Self {
+            directory,
+            root,
+            config,
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_clin"));
+        command
+            .arg("--config")
+            .arg(&self.config)
+            .arg("--vault")
+            .arg(&self.root)
+            .env("XDG_CONFIG_HOME", self.directory.path().join("config"))
+            .env("XDG_DATA_HOME", self.directory.path().join("data"))
+            .env("XDG_CACHE_HOME", self.directory.path().join("cache"))
+            .env("XDG_STATE_HOME", self.directory.path().join("state"))
+            .env("TMPDIR", self.directory.path().join("tmp"))
+            .env("TMP", self.directory.path().join("tmp"))
+            .env("TEMP", self.directory.path().join("tmp"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.command().arg("--json").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["schema_version"], 1);
+        result["data"].clone()
+    }
+}
+
+fn error(output: Output, exit: i32, code: &str) -> Value {
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure["schema_version"], 1);
+    assert_eq!(failure["error"]["code"], code);
+    failure["error"].clone()
+}
+
+fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut paths = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+        .into_iter()
+        .flat_map(|path| {
+            let mut entries = vec![(
+                path.clone(),
+                if path.is_file() {
+                    fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                },
+            )];
+            if path.is_dir() {
+                entries.extend(snapshot(&path));
+            }
+            entries
+        })
+        .collect()
+}
+
+#[test]
+fn help_version_and_capabilities_do_not_read_configuration_or_initialize_vaults() {
+    let vault = Vault::new();
+    fs::write(&vault.config, "invalid [").unwrap();
+    fs::remove_dir(&vault.root).unwrap();
+    let before = snapshot(vault.directory.path());
+    assert!(vault.run(&["--help"]).status.success());
+    assert!(vault.run(&["--version"]).status.success());
+    let capabilities = vault.json(&["capabilities"]);
+    let commands = capabilities["commands"].as_array().unwrap();
+    assert!(
+        commands
+            .iter()
+            .any(|item| item["command"] == "notes replace" && item["json"] == true)
+    );
+    assert_eq!(capabilities["live_control"], false);
+    assert!(
+        !commands
+            .iter()
+            .any(|item| item["command"].as_str().unwrap().starts_with("session "))
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn queries_preserve_vault_configuration_and_support_direct_raw_reads() {
+    let vault = Vault::new();
+    let source = "---\r\n# keep header\r\ntitle: '世界'\r\n---\r\nbody\r\n";
+    fs::write(vault.root.join("a.md"), source).unwrap();
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    fs::write(vault.root.join(".clin/private.md"), "secret").unwrap();
+    fs::write(vault.root.join("canvas.pinstar"), "{}").unwrap();
+    let before = snapshot(vault.directory.path());
+    let list = vault.json(&["notes", "list"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["path"], "a.md");
+    assert_eq!(list["items"][0]["title"], "世界");
+    let output = vault.run(&["notes", "get", "a.md", "--source", "--raw"]);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, source.as_bytes());
+    assert_eq!(
+        vault.run(&["notes", "get", "a.md", "--raw"]).stdout,
+        b"body\r\n"
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn strict_config_and_missing_vault_fail_before_mutation() {
+    let vault = Vault::new();
+    fs::write(&vault.config, "[core]\nmouse_enabled = 'invalid'").unwrap();
+    error(
+        vault.run(&["--json", "notes", "create", "a.md", "--body", "x"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read_dir(&vault.root).unwrap().count(), 0);
+    fs::remove_file(&vault.config).unwrap();
+    error(vault.run(&["--json", "notes", "list"]), 3, "not_found");
+    assert!(!vault.config.exists());
+    fs::write(&vault.config, "").unwrap();
+    fs::remove_dir(&vault.root).unwrap();
+    error(
+        vault.run(&["--json", "notes", "create", "a.md"]),
+        3,
+        "not_found",
+    );
+    assert!(!vault.root.exists());
+}
+
+#[test]
+fn create_replace_and_append_use_paths_revisions_and_exact_input() {
+    let vault = Vault::new();
+    let source = "---\n# keep\ntitle: 'A'\ncustom: 'verbatim'\n---\nold\n";
+    let mut child = vault
+        .command()
+        .args([
+            "--json",
+            "notes",
+            "create",
+            "folder/a.md",
+            "--source",
+            "--stdin",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let created: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let revision = created["data"]["revision"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(vault.root.join("folder/a.md")).unwrap(),
+        source
+    );
+    let replaced = vault.json(&[
+        "notes",
+        "replace",
+        "folder/a.md",
+        "--if-match",
+        revision,
+        "--body",
+        "世界\n",
+    ]);
+    assert_eq!(replaced["changed"], true);
+    let after = fs::read_to_string(vault.root.join("folder/a.md")).unwrap();
+    assert_eq!(after, source.replace("old\n", "世界\n"));
+    error(
+        vault.run(&[
+            "--json",
+            "notes",
+            "replace",
+            "folder/a.md",
+            "--if-match",
+            revision,
+            "--body",
+            "stale",
+        ]),
+        4,
+        "stale_revision",
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("folder/a.md")).unwrap(),
+        after
+    );
+    let revision = replaced["revision"].as_str().unwrap();
+    assert_eq!(
+        vault.json(&[
+            "notes",
+            "replace",
+            "folder/a.md",
+            "--if-match",
+            revision,
+            "--body",
+            "世界\n"
+        ])["changed"],
+        false
+    );
+    vault.json(&["notes", "append", "folder/a.md", "--body", "added"]);
+    assert_eq!(
+        vault.run(&["notes", "get", "folder/a.md", "--raw"]).stdout,
+        "世界\nadded".as_bytes()
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "notes",
+            "create",
+            "folder/a.md",
+            "--body",
+            "collision",
+        ]),
+        4,
+        "destination_exists",
+    );
+    assert_eq!(fs::read_dir(vault.root.join("folder")).unwrap().count(), 1);
+}
+
+#[test]
+fn creation_never_consumes_unrequested_stdin_and_title_lookup_rejects_ambiguity() {
+    let vault = Vault::new();
+    let mut child = vault
+        .command()
+        .args(["notes", "create", "a.md", "--title", "Same"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"unrequested piped content");
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(vault.run(&["notes", "get", "a.md", "--raw"]).stdout, b"");
+    vault.json(&["notes", "create", "b.md", "--title", "Same"]);
+    let failure = error(
+        vault.run(&["--json", "notes", "get", "--title", "same"]),
+        4,
+        "ambiguous_target",
+    );
+    assert_eq!(
+        failure["details"]["paths"],
+        serde_json::json!(["a.md", "b.md"])
+    );
+    assert_eq!(vault.json(&["notes", "get", "a.md"])["path"], "a.md");
+}
+
+#[test]
+fn metadata_setters_preserve_source_and_report_noops() {
+    let vault = Vault::new();
+    let source = "---\n# keep\ncustom: 'verbatim'\n---\nbody\n";
+    fs::write(vault.root.join("a.md"), source).unwrap();
+    assert_eq!(
+        vault.json(&["notes", "pin", "set", "a.md", "false"])["changed"],
+        false
+    );
+    assert_eq!(
+        vault.json(&["notes", "tags", "set", "a.md"])["changed"],
+        false
+    );
+    vault.json(&["notes", "tags", "add", "a.md", "#one", "one", "two"]);
+    assert_eq!(
+        vault.json(&["notes", "tags", "list", "a.md"])["tags"],
+        serde_json::json!(["one", "two"])
+    );
+    assert_eq!(
+        vault.json(&["notes", "tags", "add", "a.md", "one"])["changed"],
+        false
+    );
+    vault.json(&["notes", "pin", "set", "a.md", "true"]);
+    assert_eq!(
+        vault.json(&["notes", "pin", "set", "a.md", "true"])["changed"],
+        false
+    );
+    vault.json(&[
+        "notes",
+        "properties",
+        "set",
+        "a.md",
+        "done",
+        "--value",
+        "true",
+    ]);
+    let properties = vault.json(&["notes", "properties", "get", "a.md"]);
+    assert_eq!(properties["properties"]["done"], true);
+    assert!(
+        fs::read_to_string(vault.root.join("a.md"))
+            .unwrap()
+            .contains("# keep\ncustom: 'verbatim'\n")
+    );
+    assert_eq!(
+        vault.run(&["notes", "get", "a.md", "--raw"]).stdout,
+        b"body\n"
+    );
+    fs::create_dir(vault.root.join(".obsidian")).unwrap();
+    fs::write(
+        vault.root.join(".obsidian/types.json"),
+        r#"{"types":{"done":"checkbox"}}"#,
+    )
+    .unwrap();
+    let before = fs::read(vault.root.join("a.md")).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "notes",
+            "properties",
+            "set",
+            "a.md",
+            "done",
+            "--value",
+            "123",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(vault.root.join("a.md")).unwrap(), before);
+}
+
+#[test]
+fn malformed_sources_input_limits_and_private_targets_fail_without_publication() {
+    let vault = Vault::new();
+    for path in [
+        "../outside.md",
+        ".clin/private.md",
+        "./a.md",
+        "nested/../a.md",
+        "a\\b.md",
+    ] {
+        error(
+            vault.run(&["--json", "notes", "create", path, "--body", "x"]),
+            2,
+            "invalid_input",
+        );
+    }
+    error(
+        vault.run(&[
+            "--json",
+            "notes",
+            "create",
+            "a.md",
+            "--source",
+            "--body",
+            "---\nbad: [\n---\nbody",
+        ]),
+        2,
+        "invalid_input",
+    );
+    let input = vault.directory.path().join("input.txt");
+    fs::write(&input, [0xff]).unwrap();
+    let args = [
+        "--json",
+        "notes",
+        "create",
+        "a.md",
+        "--input",
+        input.to_str().unwrap(),
+    ];
+    error(vault.run(&args), 2, "invalid_input");
+    fs::write(&input, vec![b'x'; 16 * 1024 * 1024 + 1]).unwrap();
+    error(vault.run(&args), 2, "invalid_input");
+    assert_eq!(fs::read_dir(&vault.root).unwrap().count(), 0);
+    assert!(
+        !vault
+            .run(&["notes", "create", "a.md", "--body", "x", "--stdin"])
+            .status
+            .success()
+    );
+    assert!(
+        !vault
+            .run(&["--json", "notes", "get", "a.md", "--raw"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn lists_paginate_in_path_order_and_report_partial_failures() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("b.md"), "b").unwrap();
+    fs::write(vault.root.join("a.md"), "a").unwrap();
+    let first = vault.json(&["notes", "list", "--limit", "1"]);
+    assert_eq!(first["items"][0]["path"], "a.md");
+    assert_eq!(first["next_offset"], 1);
+    assert_eq!(
+        vault.json(&["notes", "list", "--limit", "1", "--offset", "1"])["items"][0]["path"],
+        "b.md"
+    );
+    fs::write(vault.root.join("bad.md"), [0xff]).unwrap();
+    let output = vault.run(&["--json", "notes", "list"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure["error"]["code"], "partial_completion");
+}
+
+#[test]
+fn unresolved_recovery_and_missing_confirmation_block_mutations() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "original").unwrap();
+    error(
+        vault.run(&["--json", "notes", "trash", "a.md"]),
+        2,
+        "invalid_input",
+    );
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/retained.bin"),
+        "retained",
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "notes", "append", "a.md", "--body", "lost"]),
+        5,
+        "recovery_required",
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("a.md")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn concurrent_replacements_cannot_silently_overwrite_each_other() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "original").unwrap();
+    let original = vault.json(&["notes", "get", "a.md"]);
+    let revision = original["revision"].as_str().unwrap();
+    let one = vault
+        .command()
+        .args([
+            "--json",
+            "notes",
+            "replace",
+            "a.md",
+            "--if-match",
+            revision,
+            "--body",
+            "one",
+        ])
+        .spawn()
+        .unwrap();
+    let two = vault
+        .command()
+        .args([
+            "--json",
+            "notes",
+            "replace",
+            "a.md",
+            "--if-match",
+            revision,
+            "--body",
+            "two",
+        ])
+        .spawn()
+        .unwrap();
+    let outcomes = [
+        one.wait_with_output().unwrap(),
+        two.wait_with_output().unwrap(),
+    ];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|output| output.status.success())
+            .count(),
+        1
+    );
+    let failure = outcomes
+        .iter()
+        .find(|output| !output.status.success())
+        .unwrap();
+    assert!(
+        matches!(failure.status.code(), Some(4 | 5)),
+        "{}",
+        String::from_utf8_lossy(&failure.stderr)
+    );
+    assert!(matches!(
+        fs::read_to_string(vault.root.join("a.md"))
+            .unwrap()
+            .as_str(),
+        "one" | "two"
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn replacements_preserve_permissions_and_refuse_readonly_documents() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = Vault::new();
+    let path = vault.root.join("a.md");
+    fs::write(&path, "body").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let original = vault.json(&["notes", "get", "a.md"]);
+    vault.json(&[
+        "notes",
+        "replace",
+        "a.md",
+        "--if-match",
+        original["revision"].as_str().unwrap(),
+        "--body",
+        "new",
+    ]);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o440)).unwrap();
+    error(
+        vault.run(&["--json", "notes", "append", "a.md", "--body", "lost"]),
+        8,
+        "permission_denied",
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
+#[cfg(unix)]
+#[test]
+fn external_editor_keeps_stdout_clean_and_retains_stale_output() {
+    let vault = Vault::new();
+    let path = vault.root.join("a.md");
+    let script = vault.directory.path().join("editor.sh");
+    fs::write(&path, "original").unwrap();
+    fs::write(&script, "printf edited > \"$1\"\nprintf editor-output\n").unwrap();
+    let output = vault
+        .command()
+        .env("VISUAL", format!("sh {}", script.display()))
+        .args(["--json", "notes", "edit", "a.md"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
+    assert_eq!(output.stderr, b"editor-output");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "edited");
+    fs::write(
+        &script,
+        "printf concurrent > \"$CLIN_TEST_NOTE\"\nprintf retained > \"$1\"\n",
+    )
+    .unwrap();
+    let output = vault
+        .command()
+        .env("VISUAL", format!("sh {}", script.display()))
+        .env("CLIN_TEST_NOTE", &path)
+        .args(["--json", "notes", "edit", "a.md"])
+        .output()
+        .unwrap();
+    let failure = error(output, 4, "stale_revision");
+    let retained = failure["details"]["retained_path"].as_str().unwrap();
+    assert_eq!(fs::read_to_string(retained).unwrap(), "retained");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "concurrent");
+}

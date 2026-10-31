@@ -188,7 +188,7 @@ If a template file named `default.toml` exists in the templates directory, the T
 |---|---|
 | `clin templates list` | List all available templates |
 | `clin templates init` | Create meeting, todo, and journal example templates |
-| `clin notes new -t <display-name> [--folder <relative-path>] [title]` | Render a template using destination-folder variables, then open the TUI unless `--no-tui` or body input (`--body`, `--stdin`, or piped/redirected stdin) is supplied |
+| `clin notes create -t <display-name> [--folder <relative-path>] [--title <title>]` | Render a template using destination-folder variables and exit; body input uses explicit `--body`, `--input`, or `--stdin` |
 
 ---
 
@@ -212,10 +212,10 @@ clin templates init
 clin templates list
 
 # CLI matches the exact display name, not the filename stem
-clin notes new -t "Meeting Notes" --no-tui "Weekly Standup"
+clin notes create -t "Meeting Notes" --title "Weekly Standup"
 
 # Create a blank note; CLI does not load default.toml automatically
-clin notes new --no-tui "My Note"
+clin notes create --title "My Note"
 ```
 
 ---
@@ -225,12 +225,12 @@ clin notes new --no-tui "My Note"
 The CLI matches the template's `name` exactly (for example `"Meeting Notes"`, not `meeting`). It renders built-ins and folder-local values using the same renderer as the TUI:
 
 ```bash
-clin notes new -t "Book Chapter" --folder books/rust/chapter-04 --no-tui
+clin notes create -t "Book Chapter" --folder books/rust/chapter-04
 ```
 
 `--folder` is relative to the active vault and defaults to its root. Absolute paths, `..`, backslashes, and symlinks escaping the vault are rejected. Missing destination folders are created when the note is saved.
 
-An explicit title overrides the rendered template title. An explicit `--body` overrides template content and implies no TUI. Both explicit arguments stay literal (they are not interpolated), and unused template fields do not generate missing-variable warnings. Without an explicit or template title, the fallback is `"New Note"`.
+An explicit title overrides the rendered template title. An explicit `--body` overrides template content. Creation always exits without launching the TUI. Both explicit arguments stay literal (they are not interpolated), and unused template fields do not generate missing-variable warnings. Without an explicit or template title, the fallback is `"New Note"`.
 
 Unknown variables remain literal and warnings go to stderr. Configuration/template errors exit unsuccessfully without creating a partial note. CLI creation without `-t` remains blank and does not automatically load `default.toml`.
 

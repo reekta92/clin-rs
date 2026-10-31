@@ -1,8 +1,14 @@
+pub(crate) mod context;
 pub(crate) mod execute;
+pub use execute::entrypoint;
+mod input;
+mod notes;
+mod output;
+pub use input::ContentInput;
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -19,8 +25,12 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub vault: Option<PathBuf>,
 
+    /// Emit a versioned JSON result or error envelope.
+    #[arg(long, global = true)]
+    pub json: bool,
+
     /// Force the first-run setup wizard, even if config already exists.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub setup: bool,
 
     #[command(subcommand)]
@@ -29,6 +39,14 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Launch the interactive terminal application explicitly.
+    Tui {
+        /// Open this public vault-relative document path.
+        #[arg(long)]
+        open: Option<String>,
+    },
+    /// List the implemented command surface without opening a vault.
+    Capabilities,
     /// Note operations.
     Notes {
         #[command(subcommand)]
@@ -61,51 +79,148 @@ pub enum Command {
     },
 }
 
+#[derive(Args, Debug)]
+pub struct Pagination {
+    /// Maximum items to return (1–1000).
+    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u16).range(1..=1000))]
+    pub limit: u16,
+    /// Skip this many items in deterministic path order.
+    #[arg(long, default_value_t = 0)]
+    pub offset: usize,
+}
+
+#[derive(Args, Debug)]
+#[group(required = true, multiple = false)]
+pub struct NoteTarget {
+    /// Public vault-relative path, including the extension.
+    pub path: Option<String>,
+    /// Explicit case-insensitive title lookup; ambiguous matches fail.
+    #[arg(long)]
+    pub title: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum NotesCmd {
-    /// List note titles.
-    List,
-    /// Create a new note and open it in the TUI.
-    New {
-        /// Create the note from this template.
+    /// List saved Markdown/text notes in path order without initializing the vault.
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Read a note and its source revision.
+    Get {
+        #[command(flatten)]
+        target: NoteTarget,
+        /// Include complete source instead of only the body.
+        #[arg(long)]
+        source: bool,
+        /// Write content bytes only, without a result envelope.
+        #[arg(long, conflicts_with = "json")]
+        raw: bool,
+    },
+    /// Create a note and exit. An existing destination is always a conflict.
+    Create {
+        /// Optional explicit destination, including .md or .txt.
+        path: Option<String>,
+        /// Literal title (overrides the template title).
+        #[arg(long)]
+        title: Option<String>,
+        /// Destination folder when no explicit path is supplied.
+        #[arg(long, default_value = "", conflicts_with = "path")]
+        folder: String,
+        /// Render this template by display name.
         #[arg(short, long)]
         template: Option<String>,
-        /// Destination folder relative to the vault (also selects local template variables).
-        #[arg(long, default_value = "")]
-        folder: String,
-        /// Initial body content. When set, the note is created and the TUI is not opened.
+        #[command(flatten)]
+        content: ContentInput,
+        /// Input is complete source; do not generate frontmatter.
+        #[arg(long, conflicts_with_all = ["title", "template"])]
+        source: bool,
+    },
+    /// Replace body or complete source only if the persisted revision still matches.
+    Replace {
+        path: String,
         #[arg(long)]
-        body: Option<String>,
-        /// Read UTF-8 body from stdin. Non-terminal stdin is also detected automatically.
-        #[arg(long, conflicts_with = "body")]
-        stdin: bool,
-        /// Create the note and exit without opening the TUI.
+        if_match: String,
+        #[command(flatten)]
+        content: ContentInput,
         #[arg(long)]
-        no_tui: bool,
-        /// Optional title for the note.
-        title: Option<String>,
+        source: bool,
     },
-    /// Open a note by title in the TUI.
-    Open {
-        /// Title of the note to open.
-        title: String,
+    /// Append literal content to the body of a saved note.
+    Append {
+        path: String,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[command(flatten)]
+        content: ContentInput,
     },
-    /// Print a note's body to stdout.
-    Cat {
-        /// Title of the note to print (case-insensitive match).
-        title: String,
+    /// Open an external editor intentionally, then publish against the captured baseline.
+    Edit { path: String },
+    /// Change a filename without rewriting wikilinks or the note title.
+    Rename { path: String, destination: String },
+    /// Move a note to an exact destination without rewriting references.
+    Move { path: String, destination: String },
+    /// Copy a note to an exact destination without replacing existing data.
+    Copy { path: String, destination: String },
+    /// Move a note to the operating-system trash.
+    Trash {
+        path: String,
+        #[arg(long)]
+        yes: bool,
     },
-    /// Create a quick note from content and exit (no TUI).
-    Quick {
-        /// Body content of the note.
-        content: String,
-        /// Optional title for the note.
-        title: Option<String>,
+    /// Inspect or edit typed frontmatter properties.
+    Properties {
+        #[command(subcommand)]
+        action: PropertiesCmd,
     },
-    /// Search notes by title and content.
-    Search {
-        /// Query string.
-        query: String,
+    /// Inspect or set frontmatter tags explicitly.
+    Tags {
+        #[command(subcommand)]
+        action: TagsCmd,
+    },
+    /// Set pinned state explicitly.
+    Pin {
+        #[command(subcommand)]
+        action: PinCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PropertiesCmd {
+    Get {
+        path: String,
+    },
+    Set {
+        path: String,
+        key: String,
+        /// A JSON value, including quoted JSON for strings.
+        #[arg(long)]
+        value: String,
+        #[arg(long)]
+        if_match: Option<String>,
+    },
+    Remove {
+        path: String,
+        key: String,
+        #[arg(long)]
+        if_match: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TagsCmd {
+    List { path: String },
+    Add { path: String, tags: Vec<String> },
+    Remove { path: String, tags: Vec<String> },
+    Set { path: String, tags: Vec<String> },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PinCmd {
+    Set {
+        path: String,
+        #[arg(value_parser = clap::value_parser!(bool), action = clap::ArgAction::Set)]
+        pinned: bool,
     },
 }
 

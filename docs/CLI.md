@@ -1,0 +1,128 @@
+# Command-line automation
+
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands have the contracts below. The other existing management families retain human output while their migration continues. Live TUI control and the interactive command shell are not implemented yet.
+
+Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
+
+## Targets and configuration
+
+Use vault-relative paths including `.md` or `.txt`. Paths use `/`, cannot contain `.` or `..` components, and cannot expose hidden directories, legacy encrypted files, or targets outside the vault. Moves and trash reject symlink traversal. An explicit destination collision fails; creation never silently adds a filename suffix.
+
+```sh
+clin --vault /path/to/vault notes list --limit 200 --offset 0
+clin --vault /path/to/vault notes get projects/design.md --json
+clin --vault /path/to/vault notes get --title 'Design' --raw
+```
+
+Only reads support explicit title lookup. Matching is case-insensitive; multiple matching titles produce an ambiguity error with candidate paths. Mutations always require paths. Note titles and filenames are independent; renaming a file does not edit its title or rewrite references.
+
+Note commands require an existing vault. An explicit `--config FILE` must exist and parse successfully. A missing default config uses defaults in memory. Note queries never create support directories, rewrite config, migrate formats, or recover drafts. Existing recovery records block saved-data mutations; the existing TUI recovery workflow remains available while explicit maintenance commands are developed.
+
+## Content input and output
+
+Supply exactly one input source: `--body TEXT`, `--input FILE`, or `--stdin`. Text must be valid UTF-8 and at most 16 MiB, including the resulting document after append. Omitting input during creation creates an empty body. A pipe alone does not select stdin.
+
+```sh
+printf 'Meeting notes\n' | clin notes create meetings/today.md --title 'Meeting' --stdin
+clin notes create imported.md --input notes.txt
+clin notes create exact.md --source --input complete-source.md
+clin notes get exact.md --source --raw
+```
+
+`--source` reads or writes complete source including frontmatter. Body-only replacement preserves unrelated frontmatter, comments, and line-ending conventions. `--raw` writes content bytes without adding a newline and conflicts with `--json`.
+
+Normal output is concise text. Global `--json` produces one result envelope on stdout:
+
+```json
+{"schema_version":1,"data":{"path":"a.md","revision":"sha256:…","changed":true,"persisted":true},"warnings":[]}
+```
+
+Diagnostics use stderr. JSON failures use this envelope:
+
+```json
+{"schema_version":1,"error":{"code":"stale_revision","message":"Document changed since the supplied revision.","retryable":false,"details":{}}}
+```
+
+Help, version, and argument syntax failures retain Clap formatting. Partial list results appear on stdout with `complete: false`, warnings, and exit status 7. Pagination is deterministic by path; each invocation observes an independent snapshot, so concurrent changes can affect later pages.
+
+## Revisions and mutation safety
+
+Revisions are `sha256:` tokens over exact persisted source bytes. Capture a revision, then supply it for replacement:
+
+```sh
+revision=$(clin notes get a.md --json | jq -r '.data.revision')
+clin notes replace a.md --if-match "$revision" --body 'Replacement body'
+clin notes replace a.md --if-match "$revision" --source --input complete-source.md
+clin notes append a.md --body 'Additional text'
+```
+
+Every replacement requires `--if-match`. Append and property mutations can also accept preconditions. A stale revision is a conflict and leaves current bytes intact. Cooperating writers coordinate through the vault lock; noncooperating editors remain subject to the existing baseline checks rather than a filesystem-wide transaction guarantee. Do not automatically retry create or append after an uncertain outcome.
+
+```sh
+clin notes copy a.md archive/copy.md
+clin notes move a.md archive/a.md
+clin notes rename archive/a.md archive/renamed.md
+clin notes trash archive/renamed.md --yes
+```
+
+Copy preserves source bytes, Unix permissions, and dependent subnotes. Move and rename preserve dependent subnote ownership. A failure after primary publication reports `partial_completion` with publication details. Trash uses the operating system backend and requires `--yes`.
+
+## Properties, tags, and pinning
+
+Property mutation applies to Markdown and validates declared property types. Values supplied through `--value` are JSON, including quoted JSON strings.
+
+```sh
+clin notes properties get a.md --json
+clin notes properties set a.md done --value true
+clin notes properties set a.md owner --value '"Ada"'
+clin notes properties remove a.md owner
+clin notes tags add a.md rust automation
+clin notes tags remove a.md automation
+clin notes tags set a.md rust cli
+clin notes tags set a.md
+clin notes pin set a.md true
+clin notes pin set a.md false
+```
+
+Tags are frontmatter tags. `tags set` with no tags clears them. Setters report `changed: false` when their requested state is already present. The tags and trash commands respect feature configuration. Non-string YAML property keys cannot be represented by the JSON property result; inspect those documents using `notes get --source --raw`.
+
+## Templates and external editors
+
+```sh
+clin notes create --template 'Meeting Notes' --folder meetings --title 'Weekly Standup'
+clin notes edit meetings/Weekly\ Standup.md
+```
+
+Template variables inherit from the destination folder. Explicit title and body arguments remain literal. Unknown variables remain literal with a returned warning. A template display name must resolve uniquely.
+
+External editing is explicit. The editor command comes from `editor.external_command`, then `VISUAL`, then `EDITOR`, using the TUI's existing whitespace splitting convention. Editing occurs in a private temporary file. The final source is validated and published only against the captured disk baseline. Editor output goes to stderr. A failed editor, invalid source, or concurrent change retains the edited temporary file and reports its path; it never discards that input or overwrites a newer document.
+
+## Exit status
+
+| Status | Meaning |
+|---:|---|
+| 0 | Success |
+| 1 | Operational or internal failure |
+| 2 | Invalid syntax or input |
+| 3 | Missing target |
+| 4 | Revision, identity, or destination conflict |
+| 5 | Busy resource or unresolved recovery |
+| 6 | Unsupported operation or disabled feature |
+| 7 | Partial completion |
+| 8 | Permission denied or read-only document |
+| 9 | Timeout |
+| 10 | Protocol mismatch |
+| 130 | Interrupted |
+
+## Migration from the previous CLI
+
+| Previous usage | Current replacement |
+|---|---|
+| `notes new [TITLE]` | `notes create [PATH] --title TITLE`; always exits |
+| `notes quick CONTENT TITLE` | `notes create --title TITLE --body CONTENT` |
+| `notes cat TITLE` | `notes get --title TITLE --raw` |
+| `notes open TITLE` | `tui --open PATH` |
+| Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
+| `--no-tui` during creation | Remove the flag; creation always exits |
+
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Search, the remaining management-family redesign, domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.

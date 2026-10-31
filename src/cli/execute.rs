@@ -1,247 +1,130 @@
-use super::{CacheCmd, Cli, Command, ConfigCmd, KeybindsCmd, NotesCmd, StorageCmd, TemplatesCmd};
-use crate::app::App;
+use super::{CacheCmd, Cli, Command, ConfigCmd, KeybindsCmd, StorageCmd, TemplatesCmd};
 use crate::config::ClinConfig;
-use crate::storage::{Note, Storage};
+use crate::storage::Storage;
 use crate::{console, migration, run_tui_session};
 use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches};
 use std::fs;
 use std::io::{self, Write};
-use uuid::Uuid;
 
-pub(crate) fn run() -> Result<()> {
+fn parse() -> Cli {
     let matches = Cli::command()
         .styles(crate::console::CLAP_STYLES)
         .get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+}
 
-    if let Some(path) = &cli.config {
-        crate::config::set_config_path_override(path.clone());
-    }
-    if let Some(v) = &cli.vault {
-        let expanded = crate::config::expand_path(&v.to_string_lossy());
-        crate::config::set_storage_path_override(expanded);
-    }
+pub(crate) fn run() -> Result<()> {
+    execute(parse())
+}
 
+pub fn entrypoint() -> std::process::ExitCode {
+    let cli = parse();
+    let json = cli.json;
+    match execute(cli) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => super::output::write_error(&error, json).into(),
+    }
+}
+
+fn execute(cli: Cli) -> Result<()> {
+    if cli.command.is_none() || matches!(cli.command, Some(Command::Tui { .. })) {
+        if cli.json {
+            return Err(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "The TUI does not produce JSON results.",
+            )
+            .into());
+        }
+        if let Some(path) = cli.config {
+            crate::config::set_config_path_override(path);
+        }
+        if let Some(vault) = cli.vault {
+            crate::config::set_storage_path_override(crate::config::expand_path(
+                &vault.to_string_lossy(),
+            ));
+        }
+        let open = match cli.command {
+            Some(Command::Tui { open }) => open,
+            _ => None,
+        };
+        let mut app = crate::session::bootstrap_app(None, cli.setup)?;
+        if let Some(path) = open {
+            app.storage.load_document(&path)?;
+            app.load_and_open_note(&path, None);
+        }
+        return run_tui_session(&mut app);
+    }
+    if cli.setup {
+        return Err(crate::operation::OperationError::new(
+            crate::operation::ErrorCode::InvalidInput,
+            "--setup requires a TUI launch.",
+        )
+        .into());
+    }
+    if matches!(cli.command, Some(Command::Capabilities)) {
+        return capabilities()?.write(cli.json);
+    }
+    let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(Command::Notes { action }) = cli.command {
+        return super::notes::run(&context, action)?.write(cli.json);
+    }
+    // The remaining command families retain their human output during the staged migration.
+    if cli.json {
+        return Err(crate::operation::OperationError::new(
+            crate::operation::ErrorCode::Unsupported,
+            "This command family has not yet migrated to JSON; inspect capabilities.",
+        )
+        .into());
+    }
+    if let Some(path) = cli.config {
+        crate::config::set_config_path_override(path);
+    }
+    if let Some(vault) = cli.vault {
+        crate::config::set_storage_path_override(crate::config::expand_path(
+            &vault.to_string_lossy(),
+        ));
+    }
     match cli.command {
-        None => launch_tui(None, cli.setup),
-        Some(Command::Notes { action }) => run_notes(action),
         Some(Command::Storage { action }) => run_storage(action),
         Some(Command::Keybinds { action }) => run_keybinds(action),
         Some(Command::Templates { action }) => run_templates(action),
         Some(Command::Config { action }) => run_config(action),
         Some(Command::Cache { action }) => run_cache(action),
+        _ => unreachable!("TUI, notes, and capabilities handled above"),
     }
 }
-fn launch_tui(open_title: Option<String>, force_setup: bool) -> Result<()> {
-    let mut app = crate::session::bootstrap_app(open_title, force_setup)?;
-    run_tui_session(&mut app)
-}
 
-#[cfg(test)]
-#[path = "../stdin_tests.rs"]
-mod stdin_tests;
-
-fn read_note_stdin(input: impl std::io::Read) -> Result<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    input
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_string(&mut text)
-        .context("failed to read UTF-8 note body from stdin")?;
-    if text.len() > 16 * 1024 * 1024 {
-        anyhow::bail!("stdin note body exceeds 16 MiB safety limit");
-    }
-    Ok(text)
-}
-
-fn run_notes(action: NotesCmd) -> Result<()> {
-    match action {
-        NotesCmd::List => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let app = App::new(storage)?;
-            for (index, (_, note)) in app.visible_notes().enumerate() {
-                println!(
-                    "{} {}",
-                    console::dim(&format!("{}.", index + 1)),
-                    note.title
-                );
-            }
-            Ok(())
-        }
-        NotesCmd::New {
-            template,
-            folder,
-            body,
-            stdin,
-            no_tui,
-            title,
-        } => {
-            use std::io::IsTerminal;
-            let piped = !std::io::stdin().is_terminal();
-            let body = if body.is_none() && (stdin || piped) {
-                let text = read_note_stdin(std::io::stdin().lock())?;
-                if stdin || !text.is_empty() {
-                    Some(text)
-                } else {
-                    None
-                }
+fn capabilities() -> Result<super::output::Output> {
+    fn collect(command: &clap::Command, prefix: &str, paths: &mut Vec<serde_json::Value>) {
+        for child in command.get_subcommands() {
+            let path = if prefix.is_empty() {
+                child.get_name().to_owned()
             } else {
-                body
+                format!("{prefix} {}", child.get_name())
             };
-            let no_tui = no_tui || stdin || piped;
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let mut app = App::new(storage)?;
-
-            let destination = app.storage.template_folder_path(&folder)?;
-            let folder = destination
-                .strip_prefix(std::fs::canonicalize(&app.storage.notes_dir)?)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let rendered = if let Some(tmpl_name) = template {
-                anyhow::ensure!(
-                    app.config.features.templates.is_enabled(),
-                    "Templates disabled ([features] templates = false)"
-                );
-                let summary = app
-                    .storage
-                    .list_templates()?
-                    .into_iter()
-                    .find(|t| t.name == tmpl_name)
-                    .with_context(|| format!("Template not found: {tmpl_name}"))?;
-                let mut template = app.storage.load_template(&summary.filename)?;
-                // Explicit CLI arguments are literal, not template input.
-                if title.is_some() {
-                    template.title.template = None;
-                }
-                if body.is_some() {
-                    template.content.template.clear();
-                }
-                Some(app.storage.render_template_in_folder(&template, &folder)?)
+            if child.get_subcommands().next().is_some() {
+                collect(child, &path, paths);
             } else {
-                None
-            };
-            if let Some(warning) = rendered.as_ref().and_then(|r| r.warning()) {
-                eprintln!("{warning}");
+                let json = path == "capabilities" || path.starts_with("notes ");
+                paths.push(serde_json::json!({"command": path, "json": json}));
             }
-            let final_title = title
-                .or_else(|| rendered.as_ref().and_then(|r| r.title.clone()))
-                .unwrap_or_else(|| "New Note".to_string());
-            let has_body = body.is_some();
-            let content = body.unwrap_or_else(|| rendered.map(|r| r.content).unwrap_or_default());
-            let tags = Vec::new();
-            let stem = Uuid::new_v4().simple().to_string();
-            let id = if folder.is_empty() {
-                stem
-            } else {
-                format!("{folder}/{stem}")
-            };
-            let note = Note {
-                baseline: None,
-                title: final_title.clone(),
-                content,
-                updated_at: crate::ui::now_unix_secs(),
-                tags,
-            };
-
-            let saved_id = app.storage.save_note(&id, &note)?;
-
-            if no_tui || has_body {
-                println!(
-                    "{}",
-                    console::success(&format!("Created note: {}", console::bold(&final_title)))
-                );
-                return Ok(());
-            }
-
-            app.editor.editing_id = Some(saved_id.clone());
-            app.refresh_note_single(None, &saved_id);
-            app.load_and_open_note(&saved_id, None);
-            run_tui_session(&mut app)
-        }
-        NotesCmd::Open { title } => launch_tui(Some(title), false),
-        NotesCmd::Cat { title } => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let app = App::new(storage)?;
-            let id = app
-                .visible_notes()
-                .find(|(_, n)| n.title.eq_ignore_ascii_case(title.trim()))
-                .map(|(_, n)| n.id.clone());
-            let id = id.with_context(|| format!("No note found with title: {title}"))?;
-            let note = app.storage.load_note(&id).context("Failed to load note")?;
-            println!("{}", note.content);
-            Ok(())
-        }
-        NotesCmd::Quick { content, title } => {
-            let (storage, _) = Storage::init();
-            let mut storage = storage?;
-
-            let id = Uuid::new_v4().simple().to_string();
-            let final_title = title.unwrap_or_else(|| "Quick Note".to_string());
-            let note = Note {
-                baseline: None,
-                title: final_title.clone(),
-                content,
-                updated_at: crate::ui::now_unix_secs(),
-                tags: Vec::new(),
-            };
-
-            let _saved_id = storage.save_note(&id, &note)?;
-
-            println!(
-                "{}",
-                console::success(&format!("Created note: {}", console::bold(&final_title)))
-            );
-
-            Ok(())
-        }
-        NotesCmd::Search { query } => {
-            use fuzzy_matcher::FuzzyMatcher;
-            use fuzzy_matcher::skim::SkimMatcherV2;
-
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let app = App::new(storage)?;
-            let matcher = SkimMatcherV2::default();
-            let mut hits: Vec<(i64, String, String)> = Vec::new(); // (score, title, folder)
-            for (_, note) in app.visible_notes() {
-                let mut best: Option<i64> = matcher.fuzzy_match(&note.title, &query);
-                // content match (substring) as a fallback when the title does not match
-                if best.is_none()
-                    && let Ok(full) = app.storage.load_note(&note.id)
-                    && full.content.contains(&query)
-                {
-                    best = Some(0); // content hit, low rank
-                }
-                if let Some(score) = best {
-                    hits.push((score, note.title.clone(), note.folder.clone()));
-                }
-            }
-            hits.sort_by_key(|b| std::cmp::Reverse(b.0));
-            if hits.is_empty() {
-                println!(
-                    "{}",
-                    console::info(&format!("No notes matched \"{query}\"."))
-                );
-            } else {
-                for (_, title, folder) in hits {
-                    if folder.is_empty() {
-                        println!("{}", console::bold(&title));
-                    } else {
-                        println!(
-                            "{}  {}",
-                            console::bold(&title),
-                            console::dim(&format!("[{folder}]"))
-                        );
-                    }
-                }
-            }
-            Ok(())
         }
     }
+    let mut commands = Vec::new();
+    collect(&Cli::command(), "", &mut commands);
+    let text = commands
+        .iter()
+        .filter_map(|entry| entry["command"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    super::output::Output::new(
+        serde_json::json!({"commands": commands,
+        "saved_data_schema_version": super::output::SCHEMA_VERSION,
+        "live_control": false, "platform": std::env::consts::OS}),
+        text,
+    )
 }
 
 fn prompt_migrate_default(

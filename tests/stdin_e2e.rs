@@ -28,11 +28,11 @@ fn command(root: &std::path::Path) -> Result<Command> {
 }
 
 #[test]
-fn piped_body_creates_note_without_entering_tui() -> Result<()> {
+fn explicit_stdin_creates_note_without_entering_tui() -> Result<()> {
     let root = tempfile::tempdir()?;
     let body = "hello from pipe\n世界\n";
     let mut child = command(root.path())?
-        .args(["notes", "new", "Pipe title"])
+        .args(["notes", "create", "--stdin", "--title", "Pipe title"])
         .spawn()
         .context("start clin with piped body")?;
     child
@@ -61,7 +61,7 @@ fn piped_body_creates_note_without_entering_tui() -> Result<()> {
 fn invalid_utf8_stdin_fails_before_creating_note() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut child = command(root.path())?
-        .args(["notes", "new", "--stdin", "Bad input"])
+        .args(["notes", "create", "--stdin", "--title", "Bad input"])
         .spawn()
         .context("start clin with invalid input")?;
     child

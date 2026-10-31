@@ -1,3 +1,3 @@
-fn main() -> anyhow::Result<()> {
-    clin::run()
+fn main() -> std::process::ExitCode {
+    clin::cli::entrypoint()
 }

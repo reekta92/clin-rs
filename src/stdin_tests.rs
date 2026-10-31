@@ -22,8 +22,10 @@ fn stdin_rejects_invalid_utf8_and_bounds_unending_input() {
 #[test]
 fn explicit_stdin_and_body_are_mutually_exclusive() {
     assert!(
-        crate::cli::Cli::try_parse_from(["clin", "notes", "new", "--stdin", "--body", "text"])
+        crate::cli::Cli::try_parse_from(["clin", "notes", "create", "--stdin", "--body", "text"])
             .is_err()
     );
-    assert!(crate::cli::Cli::try_parse_from(["clin", "notes", "new", "--stdin", "Title"]).is_ok());
+    assert!(
+        crate::cli::Cli::try_parse_from(["clin", "notes", "create", "--stdin", "Title.md"]).is_ok()
+    );
 }

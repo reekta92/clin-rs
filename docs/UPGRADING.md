@@ -81,3 +81,7 @@ owner/group, ACLs, extended attributes, or Windows security descriptors. Review
 shared-directory access controls before editing files that depend on those
 features. Templates use source conflict checks but do not have note recovery
 records.
+
+## CLI automation migration
+
+Core note automation now uses paths including extensions. `notes create` always exits, reads stdin only with `--stdin`, and refuses destination collisions. `notes get` returns a revision; `notes replace` requires that revision through `--if-match`. Explicit title reads reject ambiguity, and invalid or missing explicitly selected configuration fails before mutation. Replace `notes new`, `quick`, `cat`, and `open` usage using the [CLI migration table](CLI.md#migration-from-the-previous-cli). Inspect `clin capabilities --json` for currently implemented commands and JSON support as the remaining rework is delivered.
