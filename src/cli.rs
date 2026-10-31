@@ -1,3 +1,5 @@
+pub(crate) mod execute;
+
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
