@@ -211,14 +211,40 @@ impl ClinConfig {
             return Ok(config);
         }
 
-        let mut content = fs::read_to_string(&config_path).context("failed to read config")?;
+        let content = fs::read_to_string(&config_path).context("failed to read config")?;
+        Self::parse_config(content, Some(&config_path), warnings)
+    }
+
+    /// Load configuration without creating files, persisting migrations, or falling back
+    /// after a parse failure. Only a missing default path may use in-memory defaults.
+    pub fn read_existing(path: &Path, allow_missing: bool) -> Result<Self> {
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error).context("failed to read config"),
+        };
+        let config = Self::parse_config(content, None, &mut Vec::new())?;
+        let errors = config.validate();
+        anyhow::ensure!(errors.is_empty(), "invalid config: {}", errors.join("; "));
+        Ok(config)
+    }
+
+    fn parse_config(
+        mut content: String,
+        migration_path: Option<&Path>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self> {
         let mut document: toml_edit::DocumentMut =
             content.parse().context("failed to parse config")?;
         if retired::remove_retired_options(&mut document) {
             content = document.to_string();
-            match crate::fsutil::atomic_write(&config_path, content.as_bytes()) {
+            if let Some(config_path) = migration_path {
+                match crate::fsutil::atomic_write(config_path, content.as_bytes()) {
                 Ok(()) => warnings.push("Removed retired backup/encryption options and title-to-filename syncing. Ordinary saves now keep filenames stable; legacy encrypted data and keys remain untouched.".into()),
                 Err(error) => warnings.push(format!("Retired settings ignored, but config cleanup failed: {error:#}")),
+                }
             }
         }
         // Check if the original config had hint_bar_style = "accent" (migration scan)
@@ -432,7 +458,9 @@ impl ClinConfig {
                     Some(toml::Value::String(p)) => crate::config::path::expand_path(p),
                     _ => Self::default_storage_path()?,
                 };
-                if let Ok(paths) = crate::paths::AppPaths::discover(Self::config_path()?) {
+                if let Some(config_path) = migration_path
+                    && let Ok(paths) = crate::paths::AppPaths::discover(config_path.to_path_buf())
+                {
                     let state_path = paths.state_path();
                     if let Err(e) = crate::local_state::LocalState::update(&state_path, |s| {
                         if s.storage_migration.is_none() {
@@ -474,7 +502,10 @@ impl ClinConfig {
                     };
                     if let Ok(vault_id) = crate::local_state::vault_identity_path(&storage_path) {
                         let vault_key = vault_id.to_string_lossy().into_owned();
-                        if let Ok(paths) = crate::paths::AppPaths::discover(Self::config_path()?) {
+                        if let Some(config_path) = migration_path
+                            && let Ok(paths) =
+                                crate::paths::AppPaths::discover(config_path.to_path_buf())
+                        {
                             let state_path = paths.state_path();
                             if let Err(e) =
                                 crate::local_state::LocalState::update(&state_path, |s| {
@@ -603,7 +634,9 @@ impl ClinConfig {
                 .parse()?;
             merge::merge_edit_item(document.as_item_mut(), migrated.into_item());
             let migrated_content = document.to_string();
-            let _ = crate::fsutil::atomic_write(&config_path, migrated_content.as_bytes());
+            if let Some(config_path) = migration_path {
+                let _ = crate::fsutil::atomic_write(config_path, migrated_content.as_bytes());
+            }
             let mut config: ClinConfig =
                 toml::from_str(&migrated_content).context("failed to parse migrated config")?;
             config.normalize_sections();
@@ -810,6 +843,37 @@ pub fn vault_path_or_dot(config: &ClinConfig) -> PathBuf {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn read_existing_interprets_legacy_config_without_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let source = "# preserved\nstorage_path = '/old/vault'\nprevious_storage_path = '/older/vault'\n[display]\nmouse_enabled = false\n[list]\nexpanded_folders = ['one']\n";
+        fs::write(&path, source).unwrap();
+        let config = ClinConfig::read_existing(&path, false).unwrap();
+        assert_eq!(config.core.storage_path, Some(PathBuf::from("/old/vault")));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn read_existing_only_defaults_for_missing_default_config() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("missing/config.toml");
+        assert!(ClinConfig::read_existing(&path, true).is_ok());
+        assert!(ClinConfig::read_existing(&path, false).is_err());
+        assert!(!path.parent().unwrap().exists());
+        let path = root.path().join("config.toml");
+        for source in [
+            "[",
+            "[core]\nmouse_enabled = 'yes'",
+            "[graf.visual]\nnode_size = 99",
+        ] {
+            fs::write(&path, source).unwrap();
+            assert!(ClinConfig::read_existing(&path, true).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        }
+    }
 
     #[test]
     fn config_test_guard_isolates_and_removes_its_profile() {

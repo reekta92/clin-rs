@@ -295,6 +295,26 @@ mod tests {
     }
 
     #[test]
+    fn open_existing_does_not_initialize_or_migrate_vault() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::config::ClinConfig::default();
+        let config_path = root.path().join("config.toml");
+        let vault = root.path().join("vault");
+        assert!(Storage::open_existing(&config, &vault, &config_path).is_err());
+        assert!(!vault.exists());
+        fs::create_dir(&vault).unwrap();
+        fs::write(vault.join("legacy.pinstar"), "{}").unwrap();
+        let storage = Storage::open_existing(&config, &vault, &config_path).unwrap();
+        assert_eq!(storage.notes_dir, vault.canonicalize().unwrap());
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_to_string(vault.join("legacy.pinstar")).unwrap(),
+            "{}"
+        );
+        assert!(!config_path.exists());
+    }
+
+    #[test]
     fn raw_document_lifecycle_preserves_bytes_and_extension() {
         let (dir, mut storage) = vault();
         let original = "# Keep comment\r\nviews:\r\n  - type: table\r\n    name: 'A'\r\n    pluginKey: {x: 1}\r\n";

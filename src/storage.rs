@@ -170,6 +170,28 @@ fn migrate_legacy_default_vault(new: &Path, warnings: &mut Vec<String>) {
 }
 
 impl Storage {
+    /// Open an existing vault without initialization, migration, or recovery.
+    pub fn open_existing(config: &ClinConfig, vault: &Path, config_path: &Path) -> Result<Self> {
+        let data_dir = fs::canonicalize(vault).context("failed to resolve vault")?;
+        anyhow::ensure!(data_dir.is_dir(), "vault must be a directory");
+        let skip_dir_patterns = config
+            .list
+            .skip_dirs
+            .iter()
+            .map(|pattern| regex::Regex::new(pattern).context("invalid skip_dirs expression"))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            notes_dir: data_dir.clone(),
+            templates_dir: data_dir.join(".clin/templates"),
+            data_dir,
+            config_dir: crate::paths::AppPaths::discover(config_path.to_owned())?
+                .config_dir()
+                .to_owned(),
+            skip_dir_patterns,
+            frontmatter_policy: config.notes.frontmatter.clone(),
+        })
+    }
+
     pub fn init() -> (Result<Self>, Vec<String>) {
         let (config_res, mut warnings) = ClinConfig::load();
         let config = match config_res {
