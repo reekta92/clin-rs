@@ -1072,10 +1072,16 @@ impl Storage {
     }
 
     pub fn trash_note(&self, id: &str) -> Result<()> {
-        let path = self.note_path(id);
-        if !path.exists() {
-            anyhow::bail!("Note does not exist");
-        }
+        let _guard = self.write_guard()?;
+        self.trash_note_locked(id)
+    }
+
+    fn trash_note_locked(&self, id: &str) -> Result<()> {
+        let path = self.move_path(id)?;
+        anyhow::ensure!(
+            fs::metadata(&path)?.is_file(),
+            "trash target must be a regular file"
+        );
         trash::delete(&path).context("failed to move note to trash")?;
         Ok(())
     }
@@ -1376,16 +1382,24 @@ impl Storage {
 
     /// Keep both parent records until the new filename is durably published.
     fn relocate_note_locked(&self, id: &str, target_id: &str) -> Result<()> {
-        let source = self.document_path(id)?;
-        let target = self.document_path(target_id)?;
+        let source = self.move_path(id)?;
+        let target = self.move_path(target_id)?;
         if source == target {
             return Ok(());
         }
         if fs::metadata(&source)?.permissions().readonly() {
-            anyhow::bail!("document is read-only");
+            return Err(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::PermissionDenied,
+                "document is read-only",
+            )
+            .into());
         }
         if target.exists() {
-            anyhow::bail!("destination already exists");
+            return Err(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::DestinationExists,
+                "destination already exists",
+            )
+            .into());
         }
         let mut db = self.load_subnotes_db()?;
         Self::check_subnotes_writable(&db, id)?;

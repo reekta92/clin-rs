@@ -18,7 +18,11 @@ fn atomic_publish(
         match fs::metadata(path) {
             Ok(metadata) => {
                 if metadata.permissions().readonly() {
-                    anyhow::bail!("file is read-only: {}", path.display());
+                    return Err(crate::operation::OperationError::new(
+                        crate::operation::ErrorCode::PermissionDenied,
+                        format!("file is read-only: {}", path.display()),
+                    )
+                    .into());
                 }
                 #[cfg(unix)]
                 {
@@ -67,9 +71,14 @@ fn atomic_publish(
     }
     .with_context(|| format!("failed to publish {}", path.display()))?;
     #[cfg(unix)]
-    fs::File::open(parent)?
-        .sync_all()
-        .context("failed to sync publication directory")?;
+    if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
+        let mut failure = crate::operation::OperationError::new(
+            crate::operation::ErrorCode::PartialCompletion,
+            "Bytes were published, but syncing the publication directory failed.",
+        );
+        failure.details = serde_json::json!({"published": true, "path": path});
+        return Err(anyhow::Error::new(failure).context(error));
+    }
     Ok(())
 }
 
@@ -228,6 +237,14 @@ impl Drop for TempFileGuard {
 
 /// RAII guard: zero-fills then removes a file containing secret plaintext on drop.
 pub struct SecretTempFile(Option<PathBuf>);
+
+/// Parse the configured editor using the same whitespace convention as the TUI.
+pub(crate) fn external_command(specification: &str) -> std::process::Command {
+    let mut parts = specification.split_whitespace();
+    let mut command = std::process::Command::new(parts.next().unwrap_or("vi"));
+    command.args(parts);
+    command
+}
 
 impl SecretTempFile {
     pub fn new(path: PathBuf) -> Self {

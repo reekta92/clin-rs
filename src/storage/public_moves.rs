@@ -114,13 +114,17 @@ fn copy_new(
 }
 
 impl Storage {
-    fn move_path(&self, id: &str) -> Result<PathBuf> {
+    pub(crate) fn move_path(&self, id: &str) -> Result<PathBuf> {
         let path = self.document_path(id)?;
         let mut raw = self.notes_dir.join(id);
         while raw != self.notes_dir {
             match fs::symlink_metadata(&raw) {
                 Ok(meta) if meta.file_type().is_symlink() => {
-                    bail!("public moves cannot traverse symlinks")
+                    return Err(crate::operation::OperationError::new(
+                        crate::operation::ErrorCode::InvalidInput,
+                        "public moves cannot traverse symlinks",
+                    )
+                    .into());
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

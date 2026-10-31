@@ -1618,15 +1618,8 @@ impl App {
     ) -> (std::io::Result<std::process::ExitStatus>, String) {
         suspend_for_external();
 
-        let parts: Vec<&str> = command.split_whitespace().collect();
-        let (program, cmd_args) = parts
-            .split_first()
-            .map(|(p, a)| (*p, a.to_vec()))
-            .unwrap_or(("vi", vec![]));
-        let mut command = std::process::Command::new(program);
-        for arg in cmd_args {
-            command.arg(arg);
-        }
+        let mut command = crate::fsutil::external_command(command);
+        let program = command.get_program().to_string_lossy().into_owned();
         for arg in extra_args {
             command.arg(arg);
         }

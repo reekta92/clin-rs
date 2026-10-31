@@ -504,7 +504,7 @@ fn collect_property_links(value: &Value, links: &mut Vec<String>) {
     }
 }
 
-fn property_tags(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn property_tags(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Sequence(values)) => values
             .iter()

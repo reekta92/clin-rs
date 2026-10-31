@@ -44,6 +44,7 @@ pub mod local_state;
 pub mod markdown;
 pub mod migration;
 pub mod note_index;
+pub mod operation;
 pub mod outline {
     pub mod app;
     pub mod input;

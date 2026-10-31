@@ -47,6 +47,19 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 impl Storage {
+    pub fn pending_document_recovery(&self) -> Result<bool> {
+        let directory = self.document_recovery_dir(false)?;
+        if directory.try_exists()? && fs::read_dir(directory)?.next().transpose()?.is_some() {
+            return Ok(true);
+        }
+        for name in ["editor_draft.bin", "document-recovery"] {
+            if self.data_dir.join(".clin").join(name).try_exists()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn document_recovery_dir(&self, create: bool) -> Result<PathBuf> {
         let root = self.data_dir.canonicalize()?;
         let mut directory = root;
