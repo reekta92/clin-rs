@@ -20,10 +20,15 @@ impl Storage {
     }
 
     pub(super) fn trash_folder_locked(&self, path: &str) -> Result<()> {
-        let full_path = self.move_path(path)?;
-        validate_tree(&full_path, true)?;
+        let full_path = self.trash_folder_path(path)?;
         trash::delete(&full_path).context("failed to move folder to trash")?;
         Ok(())
+    }
+
+    pub(crate) fn trash_folder_path(&self, path: &str) -> Result<PathBuf> {
+        let full_path = self.move_path(path)?;
+        validate_tree(&full_path, true)?;
+        Ok(full_path)
     }
 
     pub fn rename_folder(&self, old_path: &str, new_path: &str) -> Result<()> {

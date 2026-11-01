@@ -1088,13 +1088,29 @@ impl Storage {
     }
 
     fn trash_note_locked(&self, id: &str) -> Result<()> {
-        let path = self.move_path(id)?;
-        anyhow::ensure!(
-            fs::metadata(&path)?.is_file(),
-            "trash target must be a regular file"
-        );
+        let path = self.trash_note_path(id)?;
         trash::delete(&path).context("failed to move note to trash")?;
         Ok(())
+    }
+
+    pub(crate) fn trash_note_path(&self, id: &str) -> Result<PathBuf> {
+        let path = self.move_path(id)?;
+        let metadata = fs::metadata(&path)?;
+        anyhow::ensure!(
+            metadata.is_file(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "Trash target must be a regular file."
+            )
+        );
+        anyhow::ensure!(
+            !metadata.permissions().readonly(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::PermissionDenied,
+                "Trash target is read-only."
+            )
+        );
+        Ok(path)
     }
 
     #[cfg(any(

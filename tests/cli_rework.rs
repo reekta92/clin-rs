@@ -494,6 +494,59 @@ fn recovery_records_block_folder_mutations_but_allow_listing() {
 }
 
 #[test]
+fn trash_batches_preflight_every_target_and_reject_overlapping_folders() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "keep").unwrap();
+    let failure = error(
+        vault.run(&["--json", "notes", "trash", "missing.md", "a.md", "--yes"]),
+        3,
+        "not_found",
+    );
+    assert_eq!(failure["details"]["phase"], "preflight");
+    assert_eq!(failure["details"]["failed"]["path"], "missing.md");
+    assert_eq!(failure["details"]["completed"], serde_json::json!([]));
+    assert_eq!(
+        failure["details"]["unattempted"],
+        serde_json::json!(["a.md"])
+    );
+    assert_eq!(fs::read(vault.root.join("a.md")).unwrap(), b"keep");
+    fs::create_dir_all(vault.root.join("folder/child")).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "folders",
+            "trash",
+            "folder",
+            "folder/child",
+            "--yes",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert!(vault.root.join("folder/child").exists());
+    error(
+        vault.run(&["--json", "notes", "trash", "a.md", "a.md", "--yes"]),
+        2,
+        "invalid_input",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_preflight_preserves_readonly_notes() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "keep").unwrap();
+    fs::set_permissions(vault.root.join("a.md"), fs::Permissions::from_mode(0o400)).unwrap();
+    error(
+        vault.run(&["--json", "notes", "trash", "a.md", "--yes"]),
+        8,
+        "permission_denied",
+    );
+    assert_eq!(fs::read(vault.root.join("a.md")).unwrap(), b"keep");
+}
+
+#[test]
 fn strict_config_and_missing_vault_fail_before_mutation() {
     let vault = Vault::new();
     fs::write(&vault.config, "[core]\nmouse_enabled = 'invalid'").unwrap();

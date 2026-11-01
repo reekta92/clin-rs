@@ -1,3 +1,4 @@
+mod batch;
 pub(crate) mod context;
 pub(crate) mod execute;
 pub use execute::entrypoint;
@@ -179,7 +180,8 @@ pub enum FoldersCmd {
         destination: String,
     },
     Trash {
-        path: String,
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<String>,
         #[arg(long)]
         yes: bool,
     },
@@ -270,7 +272,8 @@ pub enum NotesCmd {
     Copy { path: String, destination: String },
     /// Move a note to the operating-system trash.
     Trash {
-        path: String,
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<String>,
         #[arg(long)]
         yes: bool,
     },

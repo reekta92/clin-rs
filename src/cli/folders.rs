@@ -41,6 +41,13 @@ pub(super) fn run(context: &CommandContext, action: FoldersCmd) -> Result<Output
         return Err(OperationError::new(ErrorCode::FeatureDisabled, "Trash is disabled.").into());
     }
     let writer = storage.saved_data_writer()?;
+    if let FoldersCmd::Trash { paths, .. } = action {
+        return super::batch::run(
+            paths,
+            |path| storage.trash_folder_path(path).map(|_| ()),
+            |path| writer.trash_folder(path),
+        );
+    }
     let (path, destination, changed) = match action {
         FoldersCmd::Create { path } => {
             let existed = storage.document_path(&path)?.try_exists()?;
@@ -55,11 +62,9 @@ pub(super) fn run(context: &CommandContext, action: FoldersCmd) -> Result<Output
             writer.copy_folder_to(&path, &destination)?;
             (path, Some(destination), true)
         }
-        FoldersCmd::Trash { path, .. } => {
-            writer.trash_folder(&path)?;
-            (path, None, true)
+        FoldersCmd::Trash { .. } | FoldersCmd::List { .. } => {
+            unreachable!("folder list/trash dispatched above")
         }
-        FoldersCmd::List { .. } => unreachable!("folder list dispatched above"),
     };
     Output::new(
         json!({"path": path, "destination": destination, "changed": changed, "persisted": true}),

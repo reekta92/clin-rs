@@ -388,8 +388,7 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             }
             Ok(output)
         }
-        NotesCmd::Trash { path, yes } => {
-            note_path(&storage, &path)?;
+        NotesCmd::Trash { paths, yes } => {
             if !yes {
                 return Err(invalid("Trashing requires --yes."));
             }
@@ -399,10 +398,13 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
                 );
             }
             let writer = storage.saved_data_writer()?;
-            writer.trash_note(&path)?;
-            Output::new(
-                serde_json::json!({"path": path, "changed": true, "persisted": true}),
-                format!("Trashed {path}\n"),
+            super::batch::run(
+                paths,
+                |path| {
+                    note_path(&storage, path)?;
+                    storage.trash_note_path(path).map(|_| ())
+                },
+                |path| writer.trash_note(path),
             )
         }
         NotesCmd::Properties { action } => {

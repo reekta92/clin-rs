@@ -147,6 +147,17 @@ Folder commands use exact public paths. Creation is idempotent; copy, move, and 
 
 Folder copying is not a multi-file transaction. A failure after destination creation retains source data, reports `partial_completion` with `published: true` and the destination path, and leaves the destination for inspection. Directory moves retain existing subnote cleanup protections. Folder trash requires `--yes` and retains subnote records for restoration.
 
+## Multi-target trash
+
+```sh
+clin notes trash old/a.md old/b.md --yes --json
+clin folders trash archived/one archived/two --yes --json
+```
+
+Trash accepts multiple explicit targets. Duplicate paths and overlapping folder trees are rejected. All targets are validated before mutation, under one writer lease. Preflight failure returns the original failure status with `phase: "preflight"`, empty `completed`, one `failed` target, and `unattempted` paths in the error details. Read-only notes and folder descendants fail preflight.
+
+Execution proceeds in path order and stops on the first failure. Multi-target results report `complete`, `completed` items, a `failed` item or null, and `unattempted` paths. A runtime failure returns exit status 7 and preserves the underlying error's publication details. Successful prior operations remain applied; there is no batch rollback. A successful single target retains the ordinary `{path, changed, persisted}` result.
+
 ## Templates and external editors
 
 ```sh
