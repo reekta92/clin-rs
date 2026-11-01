@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands have the contracts below. The other existing management families retain human output while their migration continues. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, management queries, and explicit maintenance commands have the contracts below. The remaining management mutations retain human output while their migration continues. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -16,7 +16,24 @@ clin --vault /path/to/vault notes get --title 'Design' --raw
 
 Only reads support explicit title lookup. Matching is case-insensitive; multiple matching titles produce an ambiguity error with candidate paths. Mutations always require paths. Note titles and filenames are independent; renaming a file does not edit its title or rewrite references.
 
-Note commands require an existing vault. An explicit `--config FILE` must exist and parse successfully. A missing default config uses defaults in memory. Note queries never create support directories, rewrite config, migrate formats, or recover drafts. Existing recovery records block saved-data mutations; the existing TUI recovery workflow remains available while explicit maintenance commands are developed.
+Note commands require an existing vault. An explicit `--config FILE` must exist and parse successfully. A missing default config uses defaults in memory. Queries never create support directories, rewrite config, migrate formats, or recover drafts. Existing recovery records block saved-data mutations until explicitly recovered.
+
+## Vault initialization and maintenance
+
+```sh
+clin --vault /path/to/new-vault vaults init
+clin maintenance inspect --json
+clin maintenance recover --yes --json
+clin storage show --json
+clin config show --json
+clin keybinds export --json
+clin cache status --json
+clin cache reset --json
+```
+
+`vaults init` creates the selected vault directory without migration, recovery, or configuration changes. Repeating it reports `changed: false`. `maintenance inspect` lists pending recovery records without modifying them. Explicit recovery requires `--yes`, reports a busy lease when a TUI recovery worker is active, and retains conflicts or corrupt records. Retained records produce exit status 7 with `records_removed`, `records_retained`, and `complete: false`. Editor-only drafts require the TUI; legacy encrypted records require the previous release.
+
+`storage show` reports the selected vault path. `config show` reports the config path even if the file is missing or malformed. Keybinding queries validate existing overrides without creating default files. `cache status` and `cache reset` address only the selected vault's scoped summary cache; reset preserves legacy caches and other vaults' caches.
 
 ## Content input and output
 
@@ -89,11 +106,14 @@ Tags are frontmatter tags. `tags set` with no tags clears them. Setters report `
 ## Templates and external editors
 
 ```sh
+clin templates list --json --limit 100 --offset 0
 clin notes create --template 'Meeting Notes' --folder meetings --title 'Weekly Standup'
 clin notes edit meetings/Weekly\ Standup.md
 ```
 
 Template variables inherit from the destination folder. Explicit title and body arguments remain literal. Unknown variables remain literal with a returned warning. A template display name must resolve uniquely.
+
+Template listing is read-only and ordered by filename. Invalid template files produce partial results with visible warnings and exit status 7. Symlink template directories and files are rejected.
 
 External editing is explicit. The editor command comes from `editor.external_command`, then `VISUAL`, then `EDITOR`, using the TUI's existing whitespace splitting convention. Editing occurs in a private temporary file. The final source is validated and published only against the captured disk baseline. Editor output goes to stderr. A failed editor, invalid source, or concurrent change retains the edited temporary file and reports its path; it never discards that input or overwrites a newer document.
 

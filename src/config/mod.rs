@@ -772,6 +772,11 @@ impl ClinConfig {
 
     pub fn validate(&self) -> Vec<String> {
         let mut errs = Vec::new();
+        for pattern in &self.list.skip_dirs {
+            if let Err(error) = regex::Regex::new(pattern) {
+                errs.push(format!("list.skip_dirs: {error}"));
+            }
+        }
         let mut calendar_urls = std::collections::HashSet::new();
         for account in &self.calendar.caldav {
             if let Err(error) = account.validate() {
@@ -868,6 +873,7 @@ mod tests {
             "[",
             "[core]\nmouse_enabled = 'yes'",
             "[graf.visual]\nnode_size = 99",
+            "[list]\nskip_dirs = ['[']",
         ] {
             fs::write(&path, source).unwrap();
             assert!(ClinConfig::read_existing(&path, true).is_err());

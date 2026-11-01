@@ -2,6 +2,7 @@ pub(crate) mod context;
 pub(crate) mod execute;
 pub use execute::entrypoint;
 mod input;
+mod management;
 mod notes;
 mod output;
 pub use input::ContentInput;
@@ -47,6 +48,16 @@ pub enum Command {
     },
     /// List the implemented command surface without opening a vault.
     Capabilities,
+    /// Explicit initialization of a new vault.
+    Vaults {
+        #[command(subcommand)]
+        action: VaultsCmd,
+    },
+    /// Inspect or recover saved document recovery records explicitly.
+    Maintenance {
+        #[command(subcommand)]
+        action: MaintenanceCmd,
+    },
     /// Note operations.
     Notes {
         #[command(subcommand)]
@@ -253,7 +264,10 @@ pub enum KeybindsCmd {
 #[derive(Subcommand, Debug)]
 pub enum TemplatesCmd {
     /// List available templates.
-    List,
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
     /// Create example templates.
     Init,
 }
@@ -270,8 +284,27 @@ pub enum ConfigCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum CacheCmd {
-    /// Delete the vault's scoped note-summary cache and legacy cache locations. It rebuilds on next launch.
+    /// Inspect the selected vault's scoped note-summary cache.
+    Status,
+    /// Delete only the selected vault's scoped note-summary cache. It rebuilds on next launch.
     Reset,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VaultsCmd {
+    /// Create the selected vault directory without migrating or recovering existing data.
+    Init,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MaintenanceCmd {
+    /// Inspect recovery status without changing the vault.
+    Inspect,
+    /// Replay supported recovery records; retain conflicts and editor-only drafts.
+    Recover {
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[cfg(test)]

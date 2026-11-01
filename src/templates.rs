@@ -60,7 +60,8 @@ impl RenderedTemplate {
 
 impl Template {
     pub fn load(path: &Path) -> Result<Self> {
-        let content = fs::read_to_string(path).context("failed to read template file")?;
+        let content = crate::storage::documents::read_bounded_text(path, 16 * 1024 * 1024)
+            .context("failed to read template file")?;
         toml::from_str::<Template>(&content).context("failed to parse template")
     }
 
@@ -186,10 +187,15 @@ fn sanitize_filename(name: &str) -> String {
     result
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TemplateSummary {
     pub filename: String,
     pub name: String,
+}
+
+pub struct TemplateScan {
+    pub items: Vec<TemplateSummary>,
+    pub warnings: Vec<String>,
 }
 
 impl crate::storage::Storage {
@@ -204,44 +210,83 @@ impl crate::storage::Storage {
     }
 
     pub fn list_templates(&self) -> Result<Vec<TemplateSummary>> {
-        let mut templates = Vec::new();
+        let mut items = self.scan_templates()?.items;
+        items.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.filename.cmp(&b.filename))
+        });
+        Ok(items)
+    }
 
-        if !self.templates_dir.exists() {
-            return Ok(templates);
+    /// Inspect templates without repairing files or hiding individual parse failures.
+    pub fn scan_templates(&self) -> Result<TemplateScan> {
+        let mut result = TemplateScan {
+            items: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let root = self
+            .data_dir
+            .canonicalize()
+            .context("failed to resolve template vault")?;
+        let relative = self
+            .templates_dir
+            .strip_prefix(&self.data_dir)
+            .context("templates directory must be inside the vault")?;
+        let mut directory = root;
+        for part in relative.components() {
+            anyhow::ensure!(
+                matches!(part, std::path::Component::Normal(_)),
+                crate::operation::OperationError::new(
+                    crate::operation::ErrorCode::InvalidInput,
+                    "Invalid templates directory."
+                )
+            );
+            directory.push(part);
+            match fs::symlink_metadata(&directory) {
+                Ok(metadata) => anyhow::ensure!(
+                    metadata.is_dir() && !metadata.file_type().is_symlink(),
+                    crate::operation::OperationError::new(
+                        crate::operation::ErrorCode::InvalidInput,
+                        "Template directories must be real directories."
+                    )
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(result),
+                Err(error) => return Err(error.into()),
+            }
         }
-
-        for entry in
-            fs::read_dir(&self.templates_dir).context("failed to read templates directory")?
-        {
+        for entry in fs::read_dir(&directory).context("failed to read templates directory")? {
             let entry = entry.context("failed to read template entry")?;
             let path = entry.path();
-
-            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
                 continue;
             }
-
-            let filename = path
+            let name = path
                 .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            match Template::load(&path) {
-                Ok(template) => {
-                    templates.push(TemplateSummary {
-                        filename,
-                        name: template.name,
-                    });
-                }
-                Err(_) => {
-                    continue;
-                }
+                .and_then(|stem| stem.to_str())
+                .context("template filename must be UTF-8")?;
+            let loaded = (|| -> Result<Template> {
+                let metadata = fs::symlink_metadata(&path)?;
+                anyhow::ensure!(
+                    metadata.is_file() && !metadata.file_type().is_symlink(),
+                    "template must be a regular non-symlink file"
+                );
+                Template::load(&path)
+            })();
+            match loaded {
+                Ok(template) => result.items.push(TemplateSummary {
+                    filename: name.to_owned(),
+                    name: template.name,
+                }),
+                Err(error) => result
+                    .warnings
+                    .push(format!("{}: {error:#}", path.display())),
             }
         }
-
-        templates.sort_by_key(|a| a.name.to_lowercase());
-
-        Ok(templates)
+        result.items.sort_by(|a, b| a.filename.cmp(&b.filename));
+        result.warnings.sort();
+        Ok(result)
     }
 
     pub fn load_template(&self, filename: &str) -> Result<Template> {

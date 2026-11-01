@@ -477,6 +477,12 @@ fn tags(context: &CommandContext, storage: &Storage, action: TagsCmd) -> Result<
     };
     let baseline = storage.load_document(path)?;
     let document = PropertyDocument::parse(baseline.source()).map_err(invalid)?;
+    if let Some(value) = document.properties.get("tags") {
+        storage
+            .load_property_types()?
+            .validate("tags", value)
+            .map_err(invalid)?;
+    }
     let mut tags = crate::storage::metadata::property_tags(document.properties.get("tags"));
     let original = tags.clone();
     if matches!(action, TagsCmd::List { .. }) {
@@ -584,14 +590,24 @@ fn edit(context: &CommandContext, storage: &Storage, path: &str) -> Result<Outpu
         Ok(output) => Ok(output),
         Err(error) => {
             let retained = guard.persist();
+            let published = error
+                .downcast_ref::<OperationError>()
+                .and_then(|error| error.details.get("published"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             let mut failure = OperationError::new(
                 super::output::error_code(&error),
                 format!(
-                    "External edit was not published; edits retained at {}.",
+                    "External edit {}; edits retained at {}.",
+                    if published {
+                        "was published, but finalization failed"
+                    } else {
+                        "was not published"
+                    },
                     retained.display()
                 ),
             );
-            failure.details = serde_json::json!({"published": false, "retained_path": retained});
+            failure.details = serde_json::json!({"published": published, "path": path, "retained_path": retained});
             Err(anyhow::Error::new(failure).context(error))
         }
     }

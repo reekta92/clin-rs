@@ -1,4 +1,4 @@
-use super::{CacheCmd, Cli, Command, ConfigCmd, KeybindsCmd, StorageCmd, TemplatesCmd};
+use super::{Cli, Command, ConfigCmd, KeybindsCmd, StorageCmd, TemplatesCmd};
 use crate::config::ClinConfig;
 use crate::storage::Storage;
 use crate::{console, migration, run_tui_session};
@@ -65,7 +65,25 @@ fn execute(cli: Cli) -> Result<()> {
     if matches!(cli.command, Some(Command::Capabilities)) {
         return capabilities()?.write(cli.json);
     }
+    if matches!(
+        cli.command,
+        Some(Command::Config {
+            action: ConfigCmd::Show
+        })
+    ) {
+        let path = cli.config.map_or_else(ClinConfig::config_path, Ok)?;
+        return super::output::Output::new(
+            serde_json::json!({"path": path}),
+            format!("{}\n", path.display()),
+        )?
+        .write(cli.json);
+    }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(command) = &cli.command
+        && let Some(output) = super::management::run(&context, command)?
+    {
+        return output.write(cli.json);
+    }
     if let Some(Command::Notes { action }) = cli.command {
         return super::notes::run(&context, action)?.write(cli.json);
     }
@@ -90,7 +108,9 @@ fn execute(cli: Cli) -> Result<()> {
         Some(Command::Keybinds { action }) => run_keybinds(action),
         Some(Command::Templates { action }) => run_templates(action),
         Some(Command::Config { action }) => run_config(action),
-        Some(Command::Cache { action }) => run_cache(action),
+        Some(Command::Cache { .. } | Command::Vaults { .. } | Command::Maintenance { .. }) => {
+            unreachable!("management command dispatched above")
+        }
         _ => unreachable!("TUI, notes, and capabilities handled above"),
     }
 }
@@ -106,7 +126,19 @@ fn capabilities() -> Result<super::output::Output> {
             if child.get_subcommands().next().is_some() {
                 collect(child, &path, paths);
             } else {
-                let json = path == "capabilities" || path.starts_with("notes ");
+                let json = path == "capabilities"
+                    || path.starts_with("notes ")
+                    || path.starts_with("cache ")
+                    || path.starts_with("maintenance ")
+                    || path.starts_with("vaults ")
+                    || matches!(
+                        path.as_str(),
+                        "config show"
+                            | "storage show"
+                            | "templates list"
+                            | "keybinds show"
+                            | "keybinds export"
+                    );
                 paths.push(serde_json::json!({"command": path, "json": json}));
             }
         }
@@ -155,21 +187,7 @@ fn prompt_migrate_default(
 
 fn run_storage(action: StorageCmd) -> Result<()> {
     match action {
-        StorageCmd::Show => {
-            let bootstrap = ClinConfig::load().0?;
-            let effective = bootstrap.effective_storage_path()?;
-            println!(
-                "{} {}",
-                console::bold("Storage path:"),
-                console::path(&effective)
-            );
-            if bootstrap.has_custom_storage_path() {
-                println!("{}", console::yellow("(custom path)"));
-            } else {
-                println!("{}", console::dim("(default path)"));
-            }
-            Ok(())
-        }
+        StorageCmd::Show => unreachable!("read command dispatched above"),
         StorageCmd::Set { path } => {
             let mut bootstrap = ClinConfig::load().0?;
             let path = crate::config::expand_path(&path.to_string_lossy());
@@ -341,29 +359,7 @@ fn run_storage(action: StorageCmd) -> Result<()> {
 
 fn run_keybinds(action: KeybindsCmd) -> Result<()> {
     match action {
-        KeybindsCmd::Show => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let config = crate::config::ClinConfig::load().0.unwrap_or_default();
-            println!(
-                "{}",
-                storage
-                    .keybinds_path_for_preset(config.core.keybind_preset)
-                    .display()
-            );
-            Ok(())
-        }
-        KeybindsCmd::Export => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let config = crate::config::ClinConfig::load().0.unwrap_or_default();
-            let preset = config.core.keybind_preset;
-            let (keybinds, _warnings) = storage.load_keybinds_with_preset(preset);
-            let toml = keybinds.to_toml();
-            let content = toml::to_string_pretty(&toml)?;
-            println!("{content}");
-            Ok(())
-        }
+        KeybindsCmd::Show | KeybindsCmd::Export => unreachable!("read command dispatched above"),
         KeybindsCmd::Reset => {
             let (storage, _) = Storage::init();
             let storage = storage?;
@@ -389,39 +385,7 @@ fn run_templates(action: TemplatesCmd) -> Result<()> {
         anyhow::bail!("Templates disabled ([features] templates = false)");
     }
     match action {
-        TemplatesCmd::List => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let templates = storage.list_templates()?;
-
-            if templates.is_empty() {
-                println!("{}", console::info("No templates found."));
-                println!(
-                    "Templates directory: {}",
-                    console::path(&storage.templates_dir)
-                );
-                println!();
-                println!(
-                    "{}",
-                    console::hint("Run 'clin templates init' to create example templates.")
-                );
-            } else {
-                println!("{}\n", console::bold("Available templates:"));
-                for (i, t) in templates.iter().enumerate() {
-                    println!(
-                        "  {} {} {}",
-                        console::dim(&format!("{}.", i + 1)),
-                        console::bold(&t.name),
-                        console::dim(&format!("({})", t.filename))
-                    );
-                }
-                println!(
-                    "\nTemplates directory: {}",
-                    console::path(&storage.templates_dir)
-                );
-            }
-            Ok(())
-        }
+        TemplatesCmd::List { .. } => unreachable!("read command dispatched above"),
         TemplatesCmd::Init => {
             let (storage, _) = Storage::init();
             let storage = storage?;
@@ -450,11 +414,7 @@ fn run_templates(action: TemplatesCmd) -> Result<()> {
 
 fn run_config(action: ConfigCmd) -> Result<()> {
     match action {
-        ConfigCmd::Show => {
-            let path = ClinConfig::config_path()?;
-            println!("{}", console::path(&path));
-            Ok(())
-        }
+        ConfigCmd::Show => unreachable!("read command dispatched above"),
         ConfigCmd::Edit => {
             let path = ClinConfig::config_path()?;
             let editor = std::env::var("VISUAL")
@@ -476,53 +436,6 @@ fn run_config(action: ConfigCmd) -> Result<()> {
                 "{}",
                 console::success("Configuration reset to default values.")
             );
-            Ok(())
-        }
-    }
-}
-
-fn run_cache(action: CacheCmd) -> Result<()> {
-    match action {
-        CacheCmd::Reset => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let app_paths = crate::paths::AppPaths::discover(ClinConfig::config_path()?)?;
-            let vault_id = crate::local_state::vault_identity_path(&storage.data_dir)?;
-            let digest = crate::paths::vault_cache_digest(&vault_id);
-            let scoped_cache = app_paths.scoped_summary_cache_path(digest);
-
-            let mut cache_locations = vec![scoped_cache, app_paths.summary_cache_path()];
-            cache_locations.push(app_paths.config_root_cache_path());
-            let default_root = app_paths.default_config_root_cache_path();
-            if !cache_locations.contains(&default_root) {
-                cache_locations.push(default_root);
-            }
-
-            let mut any_removed = false;
-            for path in &cache_locations {
-                if crate::fsutil::remove_file_if_exists(path).with_context(|| {
-                    format!("failed to remove note-summary cache: {}", path.display())
-                })? {
-                    any_removed = true;
-                    println!(
-                        "{}",
-                        console::success(&format!(
-                            "Note-summary cache cleared: {}",
-                            console::path(path)
-                        ))
-                    );
-                }
-            }
-
-            if !any_removed {
-                println!(
-                    "{}",
-                    console::info(&format!(
-                        "Note-summary cache already empty: {}",
-                        console::path(&cache_locations[0])
-                    ))
-                );
-            }
             Ok(())
         }
     }

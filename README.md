@@ -466,6 +466,10 @@ clin notes properties ...       Inspect/set/remove typed frontmatter properties
 clin notes tags ...             List/add/remove/set frontmatter tags
 clin notes pin set <PATH> <BOOL> Set pinned state explicitly
 
+clin vaults init                  Create the selected vault directory explicitly
+clin maintenance inspect          Inspect pending recovery records without changes
+clin maintenance recover --yes    Recover supported records; retain conflicts
+
 clin storage show                 Show storage path
 clin storage set <PATH>           Set a custom (absolute) storage path
 clin storage reset                Reset to default storage path
@@ -476,9 +480,10 @@ clin keybinds show                Print the active preset keybind-file path
 clin keybinds export              Export keybinds as TOML
 clin keybinds reset               Reset keybinds to defaults
 
-clin cache reset                  Delete current vault's note-summary cache
+clin cache status                 Inspect current vault's scoped note-summary cache
+clin cache reset                  Delete only current vault's scoped note-summary cache
 
-clin templates list               List templates
+clin templates list               List templates; report invalid files as partial results
 clin templates init               Create example templates
 
 clin config show                  Print the config file path

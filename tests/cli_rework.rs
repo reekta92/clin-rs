@@ -160,6 +160,113 @@ fn queries_preserve_vault_configuration_and_support_direct_raw_reads() {
 }
 
 #[test]
+fn management_queries_do_not_initialize_config_keybindings_or_vault_layout() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("legacy.pinstar"), "{}").unwrap();
+    let before = snapshot(vault.directory.path());
+    for args in [
+        vec!["storage", "show"],
+        vec!["keybinds", "show"],
+        vec!["keybinds", "export"],
+        vec!["templates", "list"],
+        vec!["config", "show"],
+        vec!["cache", "status"],
+        vec!["maintenance", "inspect"],
+    ] {
+        vault.json(&args);
+    }
+    assert_eq!(snapshot(vault.directory.path()), before);
+    fs::write(&vault.config, "invalid [").unwrap();
+    assert_eq!(
+        vault.json(&["config", "show"])["path"],
+        vault.config.to_string_lossy().as_ref()
+    );
+}
+
+#[test]
+fn vault_initialization_is_explicit_and_idempotent() {
+    let vault = Vault::new();
+    fs::remove_dir(&vault.root).unwrap();
+    let original_config = fs::read(&vault.config).unwrap();
+    assert_eq!(vault.json(&["vaults", "init"])["changed"], true);
+    assert_eq!(fs::read_dir(&vault.root).unwrap().count(), 0);
+    assert_eq!(vault.json(&["vaults", "init"])["changed"], false);
+    assert_eq!(fs::read(&vault.config).unwrap(), original_config);
+    vault.json(&["notes", "create", "a.md", "--body", "ready"]);
+    assert_eq!(
+        vault.run(&["notes", "get", "a.md", "--raw"]).stdout,
+        b"ready"
+    );
+}
+
+#[test]
+fn invalid_templates_are_reported_instead_of_hidden() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.root.join(".clin/templates")).unwrap();
+    fs::write(
+        vault.root.join(".clin/templates/good.toml"),
+        "name = 'Good'\n[content]\ntemplate = 'Body'\n",
+    )
+    .unwrap();
+    fs::write(vault.root.join(".clin/templates/bad.toml"), "invalid [").unwrap();
+    let before = snapshot(vault.directory.path());
+    let output = vault.run(&["--json", "templates", "list"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["data"]["items"][0]["filename"], "good");
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn explicit_recovery_requires_confirmation_and_retains_unreadable_records() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    let record = vault.root.join(".clin/document-recovery-v2/corrupt.bin");
+    fs::write(&record, "retain me").unwrap();
+    let inspected = vault.json(&["maintenance", "inspect"]);
+    assert_eq!(inspected["recovery_required"], true);
+    assert_eq!(inspected["records"].as_array().unwrap().len(), 1);
+    error(
+        vault.run(&["--json", "maintenance", "recover"]),
+        2,
+        "invalid_input",
+    );
+    let output = vault.run(&["--json", "maintenance", "recover", "--yes"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(
+        result["data"]["records_retained"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(fs::read_to_string(record).unwrap(), "retain me");
+}
+
+#[test]
+fn cache_reset_removes_only_the_selected_vault_cache() {
+    let vault = Vault::new();
+    let status = vault.json(&["cache", "status"]);
+    let path = PathBuf::from(status["path"].as_str().unwrap());
+    let cache_root = path.parent().unwrap().parent().unwrap().parent().unwrap();
+    let legacy = cache_root.join(path.file_name().unwrap());
+    let other = cache_root
+        .join("vaults/other")
+        .join(path.file_name().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&path, "selected").unwrap();
+    fs::write(&legacy, "legacy").unwrap();
+    fs::write(&other, "other").unwrap();
+    assert_eq!(vault.json(&["cache", "reset"])["changed"], true);
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(legacy).unwrap(), "legacy");
+    assert_eq!(fs::read_to_string(other).unwrap(), "other");
+    assert_eq!(vault.json(&["cache", "reset"])["changed"], false);
+}
+
+#[test]
 fn strict_config_and_missing_vault_fail_before_mutation() {
     let vault = Vault::new();
     fs::write(&vault.config, "[core]\nmouse_enabled = 'invalid'").unwrap();

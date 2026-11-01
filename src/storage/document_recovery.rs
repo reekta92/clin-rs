@@ -48,16 +48,25 @@ fn sync_directory(path: &Path) -> Result<()> {
 }
 impl Storage {
     pub fn pending_document_recovery(&self) -> Result<bool> {
+        Ok(!self.document_recovery_records()?.is_empty())
+    }
+
+    pub fn document_recovery_records(&self) -> Result<Vec<PathBuf>> {
+        let mut records = Vec::new();
         let directory = self.document_recovery_dir(false)?;
-        if directory.try_exists()? && fs::read_dir(directory)?.next().transpose()?.is_some() {
-            return Ok(true);
-        }
-        for name in ["editor_draft.bin", "document-recovery"] {
-            if self.data_dir.join(".clin").join(name).try_exists()? {
-                return Ok(true);
+        if directory.try_exists()? {
+            for entry in fs::read_dir(directory)? {
+                records.push(entry?.path());
             }
         }
-        Ok(false)
+        for name in ["editor_draft.bin", "document-recovery"] {
+            let path = self.data_dir.join(".clin").join(name);
+            if path.try_exists()? {
+                records.push(path);
+            }
+        }
+        records.sort();
+        Ok(records)
     }
 
     fn document_recovery_dir(&self, create: bool) -> Result<PathBuf> {
@@ -292,6 +301,16 @@ impl Storage {
             Err(error) if recovery_busy(&error) => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
+        self.recover_documents_locked()
+    }
+
+    /// Unlike TUI startup, an explicit recovery command reports a busy lease.
+    pub fn recover_documents_explicit(&self) -> Result<Vec<String>> {
+        let _lease = self.recovery_guard(true)?;
+        self.recover_documents_locked()
+    }
+
+    fn recover_documents_locked(&self) -> Result<Vec<String>> {
         let directory = self.document_recovery_dir(false)?;
         if !directory.exists() {
             return Ok(Vec::new());

@@ -173,7 +173,13 @@ impl Storage {
     /// Open an existing vault without initialization, migration, or recovery.
     pub fn open_existing(config: &ClinConfig, vault: &Path, config_path: &Path) -> Result<Self> {
         let data_dir = fs::canonicalize(vault).context("failed to resolve vault")?;
-        anyhow::ensure!(data_dir.is_dir(), "vault must be a directory");
+        anyhow::ensure!(
+            data_dir.is_dir(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "vault must be a directory"
+            )
+        );
         let skip_dir_patterns = config
             .list
             .skip_dirs

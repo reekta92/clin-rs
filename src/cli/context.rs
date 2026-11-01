@@ -33,7 +33,7 @@ impl CommandContext {
         Ok(Self {
             config,
             config_path,
-            vault,
+            vault: std::path::absolute(vault)?,
         })
     }
 

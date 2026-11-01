@@ -632,6 +632,7 @@ mod tests {
         assert!(!storage.pending_document_recovery().unwrap());
         assert!(!dir.path().join(".clin").exists());
         let active_worker = storage.recovery_guard(false).unwrap();
+        assert!(storage.recover_documents_explicit().is_err());
         let lease = storage.saved_data_writer().unwrap();
         assert!(storage.write_guard().is_err());
         assert!(storage.recovery_guard(true).is_err());
@@ -648,6 +649,15 @@ mod tests {
             ErrorCode::RecoveryRequired
         );
         assert_eq!(storage.load_document("a.md").unwrap().source(), "original");
+        assert_eq!(
+            storage.recover_documents_explicit().unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(!storage.pending_document_recovery().unwrap());
+        assert_eq!(
+            storage.load_document("a.md").unwrap().source(),
+            "recover me"
+        );
     }
 
     #[test]
