@@ -328,6 +328,105 @@ fn search_reports_read_errors_and_truncation_as_partial_results() {
 }
 
 #[test]
+fn file_link_and_outline_queries_share_public_metadata_without_writes() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.root.join("docs")).unwrap();
+    fs::create_dir_all(vault.root.join(".private")).unwrap();
+    fs::write(vault.root.join("a.md"), "---\ntitle: Document\n---\n# Heading\n\n[[docs/B]] ![[image.png]] [site](https://example.test)\n\n```\n[[fake]]\n```\n").unwrap();
+    fs::write(vault.root.join("docs/B.md"), "# Target\n").unwrap();
+    fs::write(vault.root.join("image.png"), [0, 1, 2]).unwrap();
+    fs::write(vault.root.join("data.bin"), [0xff]).unwrap();
+    fs::write(vault.root.join(".private/hidden.md"), "[[docs/B]]").unwrap();
+    fs::write(vault.root.join("encrypted.clin"), [0xff]).unwrap();
+    let before = snapshot(vault.directory.path());
+    let files = vault.json(&["files", "list"]);
+    let paths: Vec<_> = files["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.md", "data.bin", "docs/B.md", "image.png"]);
+    let file = vault.json(&["files", "get", "data.bin"]);
+    assert_eq!(file["size_bytes"], 1);
+    assert_eq!(file["complete"], true);
+    assert_eq!(
+        vault.json(&["files", "get", "a.md"])["properties"]["title"],
+        "Document"
+    );
+    let links = vault.json(&["links", "a.md"]);
+    let targets = links["items"].as_array().unwrap();
+    assert!(
+        targets
+            .iter()
+            .any(|link| link["resolved_path"] == "docs/B.md")
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|link| link["kind"] == "embed" && link["resolved_path"] == "image.png")
+    );
+    assert!(!targets.iter().any(|link| link["target"] == "fake"));
+    let backlinks = vault.json(&["backlinks", "docs/B.md"]);
+    assert_eq!(backlinks["items"], serde_json::json!([{"path": "a.md"}]));
+    let outline = vault.json(&["outline", "a.md"]);
+    assert_eq!(outline["items"][0]["kind"]["title"], "Document");
+    assert_eq!(outline["items"][1]["kind"]["type"], "header");
+    assert_eq!(outline["items"][1]["line"], 1);
+    assert!(outline["revision"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(snapshot(vault.directory.path()), before);
+    error(
+        vault.run(&["--json", "files", "get", ".private/hidden.md"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "backlinks", "missing.md"]),
+        3,
+        "not_found",
+    );
+    error(
+        vault.run(&["--json", "outline", "data.bin"]),
+        6,
+        "unsupported",
+    );
+}
+
+#[test]
+fn metadata_queries_report_unreadable_sources_instead_of_empty_success() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("bad.md"), [0xff]).unwrap();
+    fs::write(vault.root.join("good.md"), "[[bad]]").unwrap();
+    for args in [
+        vec!["files", "list"],
+        vec!["files", "get", "bad.md"],
+        vec!["links", "good.md"],
+        vec!["backlinks", "bad.md"],
+    ] {
+        let output = vault.command().arg("--json").args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["data"]["complete"], false);
+        assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn public_file_queries_exclude_symlink_aliases() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "source").unwrap();
+    std::os::unix::fs::symlink(vault.root.join("a.md"), vault.root.join("alias.md")).unwrap();
+    let files = vault.json(&["files", "list"]);
+    assert_eq!(files["total"], 1);
+    error(
+        vault.run(&["--json", "files", "get", "alias.md"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
 fn strict_config_and_missing_vault_fail_before_mutation() {
     let vault = Vault::new();
     fs::write(&vault.config, "[core]\nmouse_enabled = 'invalid'").unwrap();

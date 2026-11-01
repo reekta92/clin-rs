@@ -83,6 +83,11 @@ fn execute(cli: Cli) -> Result<()> {
         return super::discovery::search(&context, args)?.write(cli.json);
     }
     if let Some(command) = &cli.command
+        && let Some(output) = super::discovery::run(&context, command)?
+    {
+        return output.write(cli.json);
+    }
+    if let Some(command) = &cli.command
         && let Some(output) = super::management::run(&context, command)?
     {
         return output.write(cli.json);
@@ -131,6 +136,8 @@ fn capabilities() -> Result<super::output::Output> {
             } else {
                 let json = path == "capabilities"
                     || path == "search"
+                    || matches!(path.as_str(), "links" | "backlinks" | "outline")
+                    || path.starts_with("files ")
                     || path.starts_with("notes ")
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")

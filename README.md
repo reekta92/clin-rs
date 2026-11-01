@@ -466,6 +466,10 @@ clin notes properties ...       Inspect/set/remove typed frontmatter properties
 clin notes tags ...             List/add/remove/set frontmatter tags
 clin notes pin set <PATH> <BOOL> Set pinned state explicitly
 clin search [QUERY]              Search titles/paths (--body, --folder, --tag, --pinned, --match)
+clin files list/get              Inspect public file inventory and metadata
+clin links <PATH>                List outbound links and embeds
+clin backlinks <PATH>            List public source paths linking to a target
+clin outline <PATH>              Inspect Markdown structure and body line numbers
 
 clin vaults init                  Create the selected vault directory explicitly
 clin maintenance inspect          Inspect pending recovery records without changes

@@ -351,7 +351,7 @@ impl Storage {
         }
         self.document_path(id).map(Some)
     }
-    fn load_public_file_metadata(&self, id: &str) -> Result<Option<FileMetadata>> {
+    pub(crate) fn load_public_file_metadata(&self, id: &str) -> Result<Option<FileMetadata>> {
         let Some(path) = self.public_metadata_path(id)? else {
             return Ok(None);
         };

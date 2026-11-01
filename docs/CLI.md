@@ -116,6 +116,22 @@ clin notes pin set a.md false
 
 Tags are frontmatter tags. `tags set` with no tags clears them. Setters report `changed: false` when their requested state is already present. The tags and trash commands respect feature configuration. Non-string YAML property keys cannot be represented by the JSON property result; inspect those documents using `notes get --source --raw`.
 
+## Public files and Markdown structure
+
+```sh
+clin files list --json --limit 100
+clin files get attachments/image.png --json
+clin links projects/design.md --json
+clin backlinks projects/design.md --json
+clin outline projects/design.md --json
+```
+
+File inventory includes public files of every type, excludes symlink aliases and private directories, and uses the same metadata policy as Bases. `files get` reads only its target, returning filesystem metadata and Markdown properties when applicable. Invalid or unreadable Markdown metadata produces partial results with visible warnings.
+
+Links and backlinks reuse the vault metadata resolver, including relative paths, wikilinks, Markdown links, embeds, and property links. Outbound results retain unresolved/external targets with `resolved_path: null`. Backlinks contain exact source paths. These queries scan the public vault and report source errors, so incomplete metadata cannot look like an empty successful result.
+
+Outline uses the same Markdown parser and nodes as the TUI, including a synthetic title root. Each item carries its kind, depth, one-based body-relative line, and child indicator. The result includes the saved source revision. Collection commands accept `--limit` and `--offset`; public files and backlinks use path order, outbound links use target/kind order, and outline uses document order.
+
 ## Templates and external editors
 
 ```sh

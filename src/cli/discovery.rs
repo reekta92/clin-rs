@@ -2,6 +2,7 @@ use super::SearchArgs;
 use super::context::CommandContext;
 use super::notes::{info, is_note};
 use super::output::Output;
+use super::{Command, FilesCmd, Pagination};
 use crate::frontmatter::properties::PropertyDocument;
 use crate::operation::{ErrorCode, OperationError};
 use crate::search::{TextMatcher, parse_search_query};
@@ -10,6 +11,202 @@ use serde::Serialize;
 use serde_json::json;
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+fn not_found() -> anyhow::Error {
+    OperationError::new(ErrorCode::NotFound, "Public file was not found.").into()
+}
+
+fn file_data(file: &crate::storage::metadata::FileMetadata) -> serde_json::Value {
+    let unix_time = |time: Option<std::time::SystemTime>| {
+        time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+    };
+    json!({"path": file.id, "name": file.name, "basename": file.basename,
+        "extension": file.extension, "folder": file.folder, "size_bytes": file.size,
+        "created_at": unix_time(file.created), "modified_at": unix_time(file.modified),
+        "tags": file.tags, "links": file.links, "embeds": file.embeds})
+}
+
+fn collection(
+    mut items: Vec<serde_json::Value>,
+    page: &Pagination,
+    warnings: Vec<String>,
+) -> Result<Output> {
+    let total = items.len();
+    let has_more = total.saturating_sub(page.offset) > usize::from(page.limit);
+    items = items
+        .into_iter()
+        .skip(page.offset)
+        .take(usize::from(page.limit))
+        .collect();
+    let complete = warnings.is_empty();
+    let mut text = String::new();
+    for item in &items {
+        writeln!(
+            &mut text,
+            "{}",
+            item["path"]
+                .as_str()
+                .or_else(|| item["target"].as_str())
+                .unwrap_or("")
+        )
+        .expect("formatting into String");
+    }
+    let mut output = Output::new(
+        json!({"items": items, "complete": complete, "limit": page.limit, "offset": page.offset,
+            "total": complete.then_some(total),
+            "next_offset": has_more.then(|| page.offset + usize::from(page.limit))}),
+        text,
+    )?;
+    output.warnings = warnings;
+    output.partial = !complete;
+    Ok(output)
+}
+
+pub(super) fn run(context: &CommandContext, command: &Command) -> Result<Option<Output>> {
+    if !matches!(
+        command,
+        Command::Files { .. }
+            | Command::Links { .. }
+            | Command::Backlinks { .. }
+            | Command::Outline { .. }
+    ) {
+        return Ok(None);
+    }
+    let storage = context.storage()?;
+    let output = match command {
+        Command::Files {
+            action: FilesCmd::List { page },
+        } => {
+            let scan = storage.scan_public_vault()?;
+            let mut warnings = scan.warnings;
+            let mut items = Vec::new();
+            for entry in scan.files {
+                match storage.load_public_file_metadata(&entry.id) {
+                    Ok(Some(file)) => {
+                        if let Some(error) = file.property_error() {
+                            warnings.push(format!("{}: {error}", file.id));
+                        }
+                        items.push(file_data(&file));
+                    }
+                    Ok(None) => {
+                        warnings.push(format!("{}: file disappeared or is a symlink", entry.id))
+                    }
+                    Err(error) => warnings.push(format!("{}: {error:#}", entry.id)),
+                }
+            }
+            collection(items, page, warnings)?
+        }
+        Command::Files {
+            action: FilesCmd::Get { path },
+        } => {
+            storage.document_path(path)?;
+            let file = storage
+                .load_public_file_metadata(path)?
+                .ok_or_else(not_found)?;
+            let mut data = file_data(&file);
+            let properties = file
+                .properties()
+                .and_then(|properties| Ok(serde_json::to_value(properties)?));
+            let mut output = match properties {
+                Ok(properties) => {
+                    data["properties"] = properties;
+                    Output::new(data, format!("{path}\n"))?
+                }
+                Err(error) => {
+                    data["complete"] = json!(false);
+                    let mut output = Output::new(data, format!("{path}\n"))?;
+                    output.warnings.push(format!("{path}: {error:#}"));
+                    output.partial = true;
+                    output
+                }
+            };
+            output.data["complete"] = json!(!output.partial);
+            output
+        }
+        Command::Links { path, page } | Command::Backlinks { path, page } => {
+            storage.document_path(path)?;
+            let metadata = storage.load_vault_metadata(&AtomicBool::new(false))?;
+            let file = metadata.file(path).ok_or_else(not_found)?;
+            let mut warnings: Vec<_> = metadata
+                .files()
+                .filter_map(|file| {
+                    file.property_error()
+                        .map(|error| format!("{}: {error}", file.id))
+                })
+                .collect();
+            warnings.sort();
+            let mut items = if matches!(command, Command::Backlinks { .. }) {
+                file.backlinks
+                    .iter()
+                    .map(|path| json!({"path": path}))
+                    .collect::<Vec<_>>()
+            } else {
+                let mut targets = file
+                    .links
+                    .iter()
+                    .map(|target| (target, "link"))
+                    .chain(file.embeds.iter().map(|target| (target, "embed")))
+                    .collect::<Vec<_>>();
+                targets.sort();
+                targets.into_iter().map(|(target, kind)| json!({
+                    "target": target, "kind": kind,
+                    "resolved_path": metadata.resolve_link(path, target).map(|file| &file.id),
+                })).collect()
+            };
+            if matches!(command, Command::Backlinks { .. }) {
+                items.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+            }
+            let mut output = collection(items, page, warnings)?;
+            output.data["path"] = json!(path);
+            output
+        }
+        Command::Outline { path, page } => {
+            if Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                != Some("md")
+            {
+                return Err(OperationError::new(
+                    ErrorCode::Unsupported,
+                    "Outline requires a Markdown file.",
+                )
+                .into());
+            }
+            let snapshot = storage.load_document(path)?;
+            let note = info(&snapshot)?;
+            let document = PropertyDocument::parse(snapshot.source())?;
+            let nodes = crate::outline::parse::parse_outline(&note.title, document.body);
+            let total = nodes.len();
+            let has_more = total.saturating_sub(page.offset) > usize::from(page.limit);
+            let nodes: Vec<_> = nodes
+                .into_iter()
+                .skip(page.offset)
+                .take(usize::from(page.limit))
+                .collect();
+            let mut text = String::new();
+            for node in &nodes {
+                writeln!(
+                    &mut text,
+                    "{}\t{}{}",
+                    node.line,
+                    "  ".repeat(node.depth),
+                    node.full_text()
+                )
+                .expect("formatting into String");
+            }
+            Output::new(
+                json!({"path": path, "revision": snapshot.revision(), "items": nodes,
+                "complete": true, "limit": page.limit, "offset": page.offset, "total": total,
+                "next_offset": has_more.then(|| page.offset + usize::from(page.limit))}),
+                text,
+            )?
+        }
+        _ => unreachable!("discovery command checked above"),
+    };
+    Ok(Some(output))
+}
 
 #[derive(Serialize)]
 struct LineHit {

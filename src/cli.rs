@@ -66,6 +66,29 @@ pub enum Command {
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
+    /// Inspect public file metadata, including attachments and visual documents.
+    Files {
+        #[command(subcommand)]
+        action: FilesCmd,
+    },
+    /// List outbound links and embeds using the shared vault metadata resolver.
+    Links {
+        path: String,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// List public files linking to this exact path.
+    Backlinks {
+        path: String,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Inspect Markdown structure with one-based body-relative line numbers.
+    Outline {
+        path: String,
+        #[command(flatten)]
+        page: Pagination,
+    },
     /// Storage / vault path management.
     Storage {
         #[command(subcommand)]
@@ -115,6 +138,17 @@ pub struct SearchArgs {
     pub mode: crate::search::MatchMode,
     #[command(flatten)]
     pub page: Pagination,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FilesCmd {
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    Get {
+        path: String,
+    },
 }
 
 #[derive(Args, Debug)]

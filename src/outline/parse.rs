@@ -1,4 +1,5 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
     Header { level: u8, title: String },
     ListItem { text: String },
@@ -6,7 +7,7 @@ pub enum NodeKind {
     CodeBlock { lang: String, code: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TreeNode {
     pub kind: NodeKind,
     pub depth: usize, // 0 = note-title root

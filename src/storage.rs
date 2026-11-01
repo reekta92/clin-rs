@@ -524,6 +524,10 @@ impl Storage {
         })
     }
 
+    pub(crate) fn scan_public_vault(&self) -> Result<VaultScan> {
+        self.scan_vault_with_policy(VaultScanPolicy::PublicFiles)
+    }
+
     fn scan_vault_with_policy(&self, policy: VaultScanPolicy) -> Result<VaultScan> {
         let public_dataset = matches!(policy, VaultScanPolicy::PublicFiles);
         let (include_hidden, include_all_files) = match policy {
