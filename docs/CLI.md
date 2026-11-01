@@ -84,6 +84,19 @@ clin notes trash archive/renamed.md --yes
 
 Copy preserves source bytes, Unix permissions, and dependent subnotes. Move and rename preserve dependent subnote ownership. A failure after primary publication reports `partial_completion` with publication details. Trash uses the operating system backend and requires `--yes`.
 
+## Search
+
+```sh
+clin search 'design' --json
+clin search 'design' --body 'decision' --folder projects --tag rust --pinned
+clin search 'design f:projects t:rust p: g:decision' --json
+clin search 'dsgn' --match fuzzy --limit 50 --offset 0
+```
+
+Search defaults to case-insensitive literal title/path matching. A body query additionally requires a matching body line; results include body-relative one-based line numbers and snippets. Folder filters include descendants, while `--folder ''` selects only the root. Repeated `--tag` options match any supplied frontmatter tag. Explicit flags override corresponding query filters. The default matching mode and query parser are shared with TUI search; `--match fuzzy` uses subsequence matching. Search scans saved public Markdown/text notes and does not construct the TUI.
+
+Results are ordered by path. Body output is limited to 200 matching lines per note and 20000 per page; `match_count` includes omitted lines. Read failures and omitted lines produce `complete: false`, warnings, and exit status 7. Pagination limits matching documents; snippets are previews limited to 160 characters. `sn:` is reserved for the separate subnote command surface and currently reports unsupported in this command.
+
 ## Properties, tags, and pinning
 
 Property mutation applies to Markdown and validates declared property types. Values supplied through `--value` are JSON, including quoted JSON strings.
@@ -145,4 +158,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Search, the remaining management-family redesign, domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. The remaining management-family redesign, domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.

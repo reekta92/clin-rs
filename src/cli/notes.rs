@@ -12,12 +12,12 @@ use std::fmt::Write;
 use std::path::Path;
 
 #[derive(Serialize)]
-struct NoteInfo {
-    path: String,
-    title: String,
-    revision: String,
-    tags: Vec<String>,
-    pinned: bool,
+pub(super) struct NoteInfo {
+    pub path: String,
+    pub title: String,
+    pub revision: String,
+    pub tags: Vec<String>,
+    pub pinned: bool,
 }
 
 fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
@@ -40,8 +40,13 @@ fn note_path(storage: &Storage, path: &str) -> Result<()> {
     Ok(())
 }
 
-fn info(snapshot: &DocumentSnapshot) -> Result<NoteInfo> {
-    PropertyDocument::parse(snapshot.source()).map_err(invalid)?;
+pub(super) fn info(snapshot: &DocumentSnapshot) -> Result<NoteInfo> {
+    let document = PropertyDocument::parse(snapshot.source()).map_err(invalid)?;
+    if let Some(tags) = document.properties.get("tags") {
+        crate::storage::metadata::PropertyTypes::default()
+            .validate("tags", tags)
+            .map_err(invalid)?;
+    }
     let (frontmatter, _) = crate::frontmatter::parse(snapshot.source());
     Ok(NoteInfo {
         path: snapshot.id().to_owned(),
@@ -53,7 +58,7 @@ fn info(snapshot: &DocumentSnapshot) -> Result<NoteInfo> {
                 .to_owned()
         }),
         revision: snapshot.revision(),
-        tags: frontmatter.tags,
+        tags: crate::storage::metadata::property_tags(document.properties.get("tags")),
         pinned: frontmatter.pinned,
     })
 }
@@ -109,7 +114,7 @@ fn resolve(storage: &Storage, target: NoteTarget) -> Result<String> {
     }
 }
 
-fn is_note(path: &str) -> bool {
+pub(super) fn is_note(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())

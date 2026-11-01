@@ -232,35 +232,14 @@ impl App {
         let mut candidate_ids: Vec<Arc<str>> = Vec::new();
         let mut title_result_ids: Vec<Arc<str>> = Vec::new();
 
+        let title_matcher =
+            crate::search::TextMatcher::new(&title_query, crate::search::MatchMode::Literal);
         for (_, note) in self.visible_notes() {
-            if parsed.pinned_only && !note.pinned {
+            if !parsed.matches_filters(&note.folder, &note.tags, note.pinned) {
                 continue;
             }
-
-            if let Some(ref folder) = parsed.folder_filter {
-                let matches_folder = if folder.is_empty() {
-                    note.folder.is_empty()
-                } else {
-                    note.folder == *folder || note.folder.starts_with(&format!("{folder}/"))
-                };
-                if !matches_folder {
-                    continue;
-                }
-            }
-
-            if let Some(ref tags) = parsed.tag_filter
-                && !tags.is_empty()
-            {
-                let note_tags: Vec<String> = note.tags.iter().map(|t| t.to_lowercase()).collect();
-                let matches_tag = tags.iter().any(|t| note_tags.contains(t));
-                if !matches_tag {
-                    continue;
-                }
-            }
-
-            let matched_title = title_query.is_empty()
-                || note.title.to_lowercase().contains(&title_query)
-                || note.id.to_lowercase().contains(&title_query);
+            let matched_title =
+                title_matcher.matches(&note.title) || title_matcher.matches(&note.id);
 
             let note_id_arc: Arc<str> = Arc::from(note.id.as_str());
 

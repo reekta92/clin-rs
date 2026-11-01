@@ -1,6 +1,7 @@
 pub(crate) mod context;
 pub(crate) mod execute;
 pub use execute::entrypoint;
+mod discovery;
 mod input;
 mod management;
 mod notes;
@@ -63,6 +64,8 @@ pub enum Command {
         #[command(subcommand)]
         action: NotesCmd,
     },
+    /// Search saved note titles/paths, with optional body and metadata filters.
+    Search(SearchArgs),
     /// Storage / vault path management.
     Storage {
         #[command(subcommand)]
@@ -88,6 +91,30 @@ pub enum Command {
         #[command(subcommand)]
         action: CacheCmd,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct SearchArgs {
+    /// Title/path query. Supports the TUI's f:, g:, p:, and t: filters.
+    #[arg(default_value = "")]
+    pub query: String,
+    /// Require a matching body line in addition to the title/path query.
+    #[arg(long)]
+    pub body: Option<String>,
+    /// Match this folder and its descendants; an empty value selects the root.
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// Require any supplied frontmatter tag (case-insensitive; repeatable).
+    #[arg(long)]
+    pub tag: Vec<String>,
+    /// Require a pinned note.
+    #[arg(long)]
+    pub pinned: bool,
+    /// Matching mode for title/path and body text.
+    #[arg(long = "match", value_enum, default_value = "literal")]
+    pub mode: crate::search::MatchMode,
+    #[command(flatten)]
+    pub page: Pagination,
 }
 
 #[derive(Args, Debug)]

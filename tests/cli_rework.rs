@@ -267,6 +267,67 @@ fn cache_reset_removes_only_the_selected_vault_cache() {
 }
 
 #[test]
+fn search_reuses_tui_filters_and_explicit_matching_modes_without_writes() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.root.join("work/sub")).unwrap();
+    fs::create_dir(vault.root.join(".private")).unwrap();
+    let source =
+        "---\ntitle: Žąsis Plan\ntags: [Rust]\npinned: true\n---\nFirst line\nŽalias ĄŽUOLAS\n";
+    fs::write(vault.root.join("work/sub/a.md"), source).unwrap();
+    fs::write(vault.root.join("z.md"), "---\ntitle: Other\n---\nbody\n").unwrap();
+    fs::write(vault.root.join(".private/hidden.md"), source).unwrap();
+    let before = snapshot(vault.directory.path());
+    let result = vault.json(&["search", "ŽĄ f:work t:rust p: g:ĄŽUOLAS"]);
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["path"], "work/sub/a.md");
+    assert_eq!(result["items"][0]["lines"][0]["line_number"], 2);
+    assert_eq!(result["items"][0]["lines"][0]["snippet"], "Žalias ĄŽUOLAS");
+    let explicit = vault.json(&[
+        "search",
+        "ŽĄ",
+        "--folder",
+        "work",
+        "--tag",
+        "RUST",
+        "--pinned",
+        "--body",
+        "ĄŽUOLAS",
+    ]);
+    assert_eq!(explicit, result);
+    assert_eq!(vault.json(&["search", "ŽP"])["total"], 0);
+    assert_eq!(
+        vault.json(&["search", "ŽP", "--match", "fuzzy"])["total"],
+        1
+    );
+    assert_eq!(vault.json(&["search", "--folder", "workshop"])["total"], 0);
+    let page = vault.json(&["search", "--limit", "1", "--offset", "1"]);
+    assert_eq!(page["items"][0]["path"], "z.md");
+    assert_eq!(page["total"], 2);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn search_reports_read_errors_and_truncation_as_partial_results() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("bad.md"), [0xff]).unwrap();
+    fs::write(vault.root.join("many.md"), "target\n".repeat(201)).unwrap();
+    let output = vault.run(&["--json", "search", "--body", "TARGET"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["data"]["truncated"], true);
+    assert_eq!(result["data"]["items"][0]["match_count"], 201);
+    assert_eq!(
+        result["data"]["items"][0]["lines"]
+            .as_array()
+            .unwrap()
+            .len(),
+        200
+    );
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn strict_config_and_missing_vault_fail_before_mutation() {
     let vault = Vault::new();
     fs::write(&vault.config, "[core]\nmouse_enabled = 'invalid'").unwrap();

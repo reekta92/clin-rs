@@ -79,6 +79,9 @@ fn execute(cli: Cli) -> Result<()> {
         .write(cli.json);
     }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(Command::Search(args)) = cli.command {
+        return super::discovery::search(&context, args)?.write(cli.json);
+    }
     if let Some(command) = &cli.command
         && let Some(output) = super::management::run(&context, command)?
     {
@@ -127,6 +130,7 @@ fn capabilities() -> Result<super::output::Output> {
                 collect(child, &path, paths);
             } else {
                 let json = path == "capabilities"
+                    || path == "search"
                     || path.starts_with("notes ")
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")

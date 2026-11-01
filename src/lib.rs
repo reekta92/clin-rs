@@ -64,6 +64,7 @@ pub mod perf_tests;
 pub mod pinstar_adapter;
 pub mod popups;
 pub mod preview;
+pub mod search;
 pub mod session;
 pub mod setup;
 pub mod snapshot;

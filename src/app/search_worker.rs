@@ -85,7 +85,7 @@ fn run_search(
 ) {
     let current_gen = req.generation;
     let query = &req.query;
-    let is_query_ascii = query.is_ascii();
+    let matcher = crate::search::TextMatcher::new(query, crate::search::MatchMode::Literal);
 
     let mut global_line_count = 0usize;
     let mut cumulative_errors = 0usize;
@@ -134,11 +134,7 @@ fn run_search(
 
             for (line_idx, line) in note.content.lines().enumerate() {
                 let trimmed = line.trim();
-                let is_hit = if is_query_ascii && trimmed.is_ascii() {
-                    trimmed.to_ascii_lowercase().contains(query)
-                } else {
-                    trimmed.to_lowercase().contains(query)
-                };
+                let is_hit = matcher.matches(trimmed);
 
                 if is_hit {
                     match_count += 1;

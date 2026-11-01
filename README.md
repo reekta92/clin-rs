@@ -465,6 +465,7 @@ clin notes trash <PATH> --yes    Use the operating-system trash
 clin notes properties ...       Inspect/set/remove typed frontmatter properties
 clin notes tags ...             List/add/remove/set frontmatter tags
 clin notes pin set <PATH> <BOOL> Set pinned state explicitly
+clin search [QUERY]              Search titles/paths (--body, --folder, --tag, --pinned, --match)
 
 clin vaults init                  Create the selected vault directory explicitly
 clin maintenance inspect          Inspect pending recovery records without changes
