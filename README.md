@@ -470,6 +470,7 @@ clin files list/get              Inspect public file inventory and metadata
 clin links <PATH>                List outbound links and embeds
 clin backlinks <PATH>            List public source paths linking to a target
 clin outline <PATH>              Inspect Markdown structure and body line numbers
+clin folders list/create/rename/move/copy/trash Manage exact public folder paths
 
 clin vaults init                  Create the selected vault directory explicitly
 clin maintenance inspect          Inspect pending recovery records without changes

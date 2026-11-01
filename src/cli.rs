@@ -2,6 +2,7 @@ pub(crate) mod context;
 pub(crate) mod execute;
 pub use execute::entrypoint;
 mod discovery;
+mod folders;
 mod input;
 mod management;
 mod notes;
@@ -70,6 +71,11 @@ pub enum Command {
     Files {
         #[command(subcommand)]
         action: FilesCmd,
+    },
+    /// Manage public folders at exact vault-relative paths.
+    Folders {
+        #[command(subcommand)]
+        action: FoldersCmd,
     },
     /// List outbound links and embeds using the shared vault metadata resolver.
     Links {
@@ -148,6 +154,34 @@ pub enum FilesCmd {
     },
     Get {
         path: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FoldersCmd {
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    Create {
+        path: String,
+    },
+    Rename {
+        path: String,
+        destination: String,
+    },
+    Move {
+        path: String,
+        destination: String,
+    },
+    Copy {
+        path: String,
+        destination: String,
+    },
+    Trash {
+        path: String,
+        #[arg(long)]
+        yes: bool,
     },
 }
 

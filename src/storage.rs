@@ -1,6 +1,7 @@
 pub(crate) mod document_recovery;
 pub mod documents;
 pub(crate) mod drafts;
+mod folders;
 pub mod metadata;
 pub mod public_moves;
 mod write_guard;
@@ -1217,151 +1218,6 @@ impl Storage {
         Uuid::new_v4().to_string()
     }
 
-    pub fn create_folder(&self, path: &str) -> Result<()> {
-        let full_path = self.public_path(path)?;
-        fs::create_dir_all(full_path).context("failed to create folder")
-    }
-
-    pub fn trash_folder(&self, path: &str) -> Result<()> {
-        let full_path = self.public_path(path)?;
-        if !full_path.exists() {
-            anyhow::bail!("Folder does not exist");
-        }
-        trash::delete(&full_path).context("failed to move folder to trash")?;
-        Ok(())
-    }
-
-    pub fn rename_folder(&self, old_path: &str, new_path: &str) -> Result<()> {
-        let _guard = self.write_guard()?;
-        let old_full = self.public_path(old_path)?;
-        let new_full = self.public_path(new_path)?;
-        anyhow::ensure!(
-            !new_full.starts_with(&old_full),
-            "Cannot move a folder into itself"
-        );
-
-        if !old_full.is_dir() {
-            anyhow::bail!("Folder does not exist");
-        }
-        if new_full.exists() {
-            anyhow::bail!("Target folder already exists");
-        }
-        if let Some(parent) = new_full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let root = self.notes_dir.canonicalize()?;
-        let old_id = old_full
-            .strip_prefix(&root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let new_id = new_full
-            .strip_prefix(&root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let prefix = format!("{old_id}/");
-        let mut db = self.load_subnotes_db()?;
-        let parents: Vec<_> = db
-            .keys()
-            .filter_map(|id| {
-                id.strip_prefix(&prefix)
-                    .map(|suffix| (id.clone(), format!("{new_id}/{suffix}")))
-            })
-            .collect();
-        for (old, new) in &parents {
-            Self::check_subnotes_writable(&db, old)?;
-            Self::check_subnotes_writable(&db, new)?;
-            anyhow::ensure!(
-                !db.contains_key(new),
-                "destination already has subnotes; both records retained"
-            );
-        }
-        for (old, new) in &parents {
-            db.insert(new.clone(), db[old].clone());
-        }
-        if !parents.is_empty() {
-            self.save_subnotes_db(&db)?;
-        }
-        let result = (|| -> Result<()> {
-            fs::rename(&old_full, &new_full).context("failed to rename folder")?;
-            #[cfg(unix)]
-            for parent in [old_full.parent(), new_full.parent()].into_iter().flatten() {
-                fs::File::open(parent)?.sync_all()?;
-            }
-            Ok(())
-        })();
-        if !parents.is_empty() {
-            if !old_full.exists() && new_full.exists() {
-                for (old, _) in &parents {
-                    db.remove(old);
-                }
-            } else if old_full.exists() && !new_full.exists() {
-                for (_, new) in &parents {
-                    db.remove(new);
-                }
-            }
-            self.save_subnotes_db(&db)
-                .context("subnotes cleanup failed; parent records retained for inspection")?;
-        }
-        result
-    }
-
-    /// Recursively copy folder `src_rel` (relative to notes dir) into `target_folder`
-    /// (relative, "" = vault root). On name conflict at target, append " (Copy)" then
-    /// " (Copy 2)", etc. — never overwrites. Bails if `src_rel` is empty or if the
-    /// resolved destination sits inside `src_rel`'s own subtree (would recurse forever).
-    pub fn duplicate_folder(&self, src_rel: &str, target_folder: &str) -> Result<()> {
-        let _guard = self.write_guard()?;
-        if src_rel.is_empty() {
-            anyhow::bail!("Cannot copy the vault root");
-        }
-        let base = src_rel.rsplit('/').next().unwrap_or(src_rel);
-        let mut new_rel = if target_folder.is_empty() {
-            base.to_string()
-        } else {
-            format!("{target_folder}/{base}")
-        };
-
-        // Copying "a" -> "" resolves to "a" (copy in place): NOT recursion, so let the
-        // conflict-suffix loop below rename it to "a (Copy)". Only a destination that is
-        // a strict descendant of src (e.g. target="a" -> "a/a") is forbidden.
-        if new_rel.starts_with(&format!("{src_rel}/")) {
-            anyhow::bail!("Cannot copy a folder into itself");
-        }
-
-        let mut suffix: u32 = 0;
-        while self
-            .validate_path_within_notes_dir(&new_rel)
-            .is_some_and(|p| p.exists())
-        {
-            suffix += 1;
-            let label = if suffix == 1 {
-                format!("{base} (Copy)")
-            } else {
-                format!("{base} (Copy {suffix})")
-            };
-            new_rel = if target_folder.is_empty() {
-                label
-            } else {
-                format!("{target_folder}/{label}")
-            };
-        }
-
-        let src_full = self.public_path(src_rel)?;
-        let new_full = self.public_path(&new_rel)?;
-        anyhow::ensure!(
-            !new_full.starts_with(&src_full),
-            "Cannot copy a folder into itself"
-        );
-        if !src_full.exists() {
-            anyhow::bail!("Folder does not exist");
-        }
-        fs::create_dir_all(new_full.parent().context("copy has no parent")?)?;
-        fs::create_dir(&new_full)?;
-        copy_dir_recursive(&src_full, &new_full)?;
-        Ok(())
-    }
-
     pub fn move_note(&mut self, id: &str, new_folder: &str) -> Result<String> {
         if Path::new(id)
             .extension()
@@ -1823,8 +1679,11 @@ fn obfuscate(data: &mut [u8]) {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    for entry in fs::read_dir(src).context("failed to read source folder")? {
-        let entry = entry?;
+    let mut entries = fs::read_dir(src)
+        .context("failed to read source folder")?
+        .collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
         let from = entry.path();
         let to = dst.join(entry.file_name());
         let kind = entry.file_type()?;
@@ -1834,12 +1693,51 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
             from.display()
         );
         if kind.is_dir() {
-            fs::create_dir_all(&to)?;
+            if !to.try_exists()? {
+                create_copy_directory(&from, &to)?;
+            } else {
+                anyhow::ensure!(
+                    fs::symlink_metadata(&to)?.is_dir(),
+                    "Copy destination must be a real directory"
+                );
+            }
             copy_dir_recursive(&from, &to)?;
         } else {
+            anyhow::ensure!(
+                kind.is_file(),
+                "Cannot copy a non-regular file: {}",
+                from.display()
+            );
             crate::fsutil::atomic_copy(&from, &to, false)
                 .with_context(|| format!("failed to copy {}", from.display()))?;
         }
+    }
+    let mut permissions = fs::metadata(src)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() & fs::metadata(dst)?.permissions().mode());
+    }
+    if fs::metadata(dst)?.permissions().readonly() {
+        permissions.set_readonly(true);
+    }
+    fs::set_permissions(dst, permissions)?;
+    Ok(())
+}
+
+fn create_copy_directory(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        // Retain source visibility while permitting the owner to finish the copy.
+        fs::DirBuilder::new()
+            .mode(fs::metadata(source)?.permissions().mode() | 0o700)
+            .create(destination)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = source;
+        fs::create_dir(destination)?;
     }
     Ok(())
 }

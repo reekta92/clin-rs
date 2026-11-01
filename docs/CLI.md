@@ -132,6 +132,21 @@ Links and backlinks reuse the vault metadata resolver, including relative paths,
 
 Outline uses the same Markdown parser and nodes as the TUI, including a synthetic title root. Each item carries its kind, depth, one-based body-relative line, and child indicator. The result includes the saved source revision. Collection commands accept `--limit` and `--offset`; public files and backlinks use path order, outbound links use target/kind order, and outline uses document order.
 
+## Folders
+
+```sh
+clin folders list --json
+clin folders create projects/new
+clin folders copy projects/new archive/copy
+clin folders rename archive/copy archive/renamed
+clin folders move archive/renamed saved/project
+clin folders trash saved/project --yes
+```
+
+Folder commands use exact public paths. Creation is idempotent; copy, move, and rename reject existing destinations and descendants of the source. All mutations coordinate with document writers and stop when recovery records remain. Copy and move preserve dependent subnotes. Copy preserves file and directory permissions; moving and trash reject read-only descendants. Folder trees containing symlinks, special files, or legacy encrypted files fail preflight.
+
+Folder copying is not a multi-file transaction. A failure after destination creation retains source data, reports `partial_completion` with `published: true` and the destination path, and leaves the destination for inspection. Directory moves retain existing subnote cleanup protections. Folder trash requires `--yes` and retains subnote records for restoration.
+
 ## Templates and external editors
 
 ```sh

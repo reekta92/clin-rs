@@ -243,6 +243,82 @@ fn folder_moves_preserve_subnotes_and_reject_record_collisions() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn exact_folder_copies_preserve_subnotes_and_preflight_record_collisions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut storage = fixture(root.path());
+    fs::create_dir_all(root.path().join("original/nested"))?;
+    fs::write(root.path().join("original/nested/a.md"), "body")?;
+    let children = vec![SubNote {
+        id: "child".into(),
+        title: "Child".into(),
+        content: "keep".into(),
+        updated_at: 1,
+    }];
+    storage.set_subnotes("original/nested/a.md", &children)?;
+    storage.set_subnotes("copy/nested/a.md", &children)?;
+    assert!(storage.copy_folder_to("original", "copy").is_err());
+    assert!(!root.path().join("copy").exists());
+    storage.set_subnotes("copy/nested/a.md", &[])?;
+    storage
+        .saved_data_writer()?
+        .copy_folder_to("original", "copy")?;
+    assert_eq!(storage.get_subnotes("original/nested/a.md")?, children);
+    assert_eq!(storage.get_subnotes("copy/nested/a.md")?, children);
+    assert_eq!(fs::read(root.path().join("copy/nested/a.md"))?, b"body");
+    assert!(storage.copy_folder_to("original", "copy").is_err());
+    assert!(
+        storage
+            .copy_folder_to("original", "original/inside")
+            .is_err()
+    );
+    storage.duplicate_folder("original", "")?;
+    assert_eq!(
+        storage.get_subnotes("original (Copy)/nested/a.md")?,
+        children
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_copy_retains_private_permissions_and_moves_reject_readonly_descendants() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    fs::create_dir_all(root.path().join("source/nested"))?;
+    fs::write(root.path().join("source/nested/a.md"), "body")?;
+    fs::set_permissions(
+        root.path().join("source"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(
+        root.path().join("source/nested"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(
+        root.path().join("source/nested/a.md"),
+        fs::Permissions::from_mode(0o400),
+    )?;
+    assert!(storage.rename_folder("source", "moved").is_err());
+    assert!(storage.trash_folder("source").is_err());
+    storage.copy_folder_to("source", "copy")?;
+    for path in ["copy", "copy/nested"] {
+        assert_eq!(
+            fs::metadata(root.path().join(path))?.permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert_eq!(
+        fs::metadata(root.path().join("copy/nested/a.md"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn folder_operations_never_follow_outside_or_recursive_symlinks() -> Result<()> {

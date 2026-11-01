@@ -79,6 +79,9 @@ fn execute(cli: Cli) -> Result<()> {
         .write(cli.json);
     }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(Command::Folders { action }) = cli.command {
+        return super::folders::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Search(args)) = cli.command {
         return super::discovery::search(&context, args)?.write(cli.json);
     }
@@ -138,6 +141,7 @@ fn capabilities() -> Result<super::output::Output> {
                     || path == "search"
                     || matches!(path.as_str(), "links" | "backlinks" | "outline")
                     || path.starts_with("files ")
+                    || path.starts_with("folders ")
                     || path.starts_with("notes ")
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")

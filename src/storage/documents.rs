@@ -164,6 +164,18 @@ impl SavedDataWriter<'_> {
     pub fn trash_note(&self, id: &str) -> Result<()> {
         self.storage.trash_note_locked(id)
     }
+    pub fn create_folder(&self, path: &str) -> Result<()> {
+        self.storage.create_folder_locked(path)
+    }
+    pub fn rename_folder(&self, source: &str, destination: &str) -> Result<()> {
+        self.storage.rename_folder_locked(source, destination)
+    }
+    pub fn copy_folder_to(&self, source: &str, destination: &str) -> Result<()> {
+        self.storage.copy_folder_to_locked(source, destination)
+    }
+    pub fn trash_folder(&self, path: &str) -> Result<()> {
+        self.storage.trash_folder_locked(path)
+    }
 }
 
 impl Storage {

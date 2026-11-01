@@ -427,6 +427,73 @@ fn public_file_queries_exclude_symlink_aliases() {
 }
 
 #[test]
+fn folder_commands_use_exact_destinations_and_validate_before_publication() {
+    let vault = Vault::new();
+    assert_eq!(
+        vault.json(&["folders", "create", "a/nested"])["changed"],
+        true
+    );
+    assert_eq!(
+        vault.json(&["folders", "create", "a/nested"])["changed"],
+        false
+    );
+    fs::write(vault.root.join("a/nested/note.md"), "keep\r\n").unwrap();
+    let before = snapshot(vault.directory.path());
+    let list = vault.json(&["folders", "list", "--limit", "1"]);
+    assert_eq!(list["items"], serde_json::json!(["a"]));
+    assert_eq!(list["next_offset"], 1);
+    assert_eq!(snapshot(vault.directory.path()), before);
+    vault.json(&["folders", "copy", "a", "copy"]);
+    assert_eq!(
+        fs::read(vault.root.join("copy/nested/note.md")).unwrap(),
+        b"keep\r\n"
+    );
+    error(
+        vault.run(&["--json", "folders", "copy", "a", "copy"]),
+        4,
+        "destination_exists",
+    );
+    error(
+        vault.run(&["--json", "folders", "move", "a", "a/subtree"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "folders", "trash", "a"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "folders", "create", ".private/nested"]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&["folders", "rename", "copy", "renamed"]);
+    vault.json(&["folders", "move", "renamed", "archive/saved"]);
+    assert!(vault.root.join("archive/saved/nested/note.md").exists());
+    assert!(!vault.root.join("copy").exists());
+    assert!(!vault.root.join("renamed").exists());
+}
+
+#[test]
+fn recovery_records_block_folder_mutations_but_allow_listing() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "keep",
+    )
+    .unwrap();
+    vault.json(&["folders", "list"]);
+    error(
+        vault.run(&["--json", "folders", "create", "new"]),
+        5,
+        "recovery_required",
+    );
+    assert!(!vault.root.join("new").exists());
+}
+
+#[test]
 fn strict_config_and_missing_vault_fail_before_mutation() {
     let vault = Vault::new();
     fs::write(&vault.config, "[core]\nmouse_enabled = 'invalid'").unwrap();
