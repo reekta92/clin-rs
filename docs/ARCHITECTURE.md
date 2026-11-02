@@ -10,6 +10,8 @@ Document snapshots expose exact-byte SHA-256 revisions. `SavedDataWriter` acquir
 
 Subnotes remain owned by `Storage` in the private, bounded binary database. Headless commands reuse guarded parent-collection replacement and shared text matching. Collection revisions include the parent identity and its complete ordered subnotes; unrelated parents can change without invalidating them. Ordinary no-op saves preserve database bytes, while opaque legacy payloads remain untouched and excluded from public search output. Discovery reports skipped unsupported or unavailable data instead of claiming complete results.
 
+`todo::document` owns lossless `todo.txt` line edits and reuses `markdown::todotxt` parsing. CLI task targets combine a physical line number and whole-file revision. Publication uses ordinary document snapshots and `SavedDataWriter`; the existing TUI widget keeps its display filter. Shared output handling retains committed result details when publication succeeds but durability finalization fails.
+
 ---
 
 ## View State Machine

@@ -6,6 +6,8 @@ use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 
 use crate::app_theme::AppThemeColors;
 
+pub(crate) mod document;
+
 #[derive(Default)]
 pub struct TodoState {
     pub last_modified: Option<std::time::SystemTime>,

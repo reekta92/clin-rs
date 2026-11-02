@@ -114,20 +114,7 @@ fn publish(
         "changed": did_change, "persisted": true}),
         format!("{parent}\t{id}\t{revision}\n"),
     )?;
-    writer
-        .replace_subnotes(parent, before, notes)
-        .map_err(|error| {
-            if let Some(failure) = error.downcast_ref::<OperationError>()
-                && failure.code == ErrorCode::PartialCompletion
-                && failure.details["published"] == true
-            {
-                let mut failure = failure.clone();
-                failure.details["result"] = output.data.clone();
-                return anyhow::Error::new(failure).context(error);
-            }
-            error
-        })?;
-    Ok(output)
+    output.after_publication(writer.replace_subnotes(parent, before, notes))
 }
 
 pub(super) fn run(context: &CommandContext, action: SubnotesCmd) -> Result<Output> {

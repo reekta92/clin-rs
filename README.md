@@ -500,6 +500,7 @@ clin templates render             Render with inherited variables without creati
 clin templates variables get/set/remove Manage complete folder-local variable configurations
 clin subnotes list/get/create/replace/delete Manage subnotes by parent path and stable ID
 clin subnotes search QUERY         Search saved subnote titles and bodies
+clin tasks list/add/update/complete/reopen/delete Manage todo.txt by line and whole-file revision
 
 clin config path                  Print the config file path
 clin config get [KEY]             Read effective settings or one dotted key

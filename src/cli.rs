@@ -12,6 +12,7 @@ mod management;
 mod notes;
 mod output;
 mod subnotes;
+mod tasks;
 mod templates;
 mod vaults;
 pub use input::ContentInput;
@@ -76,6 +77,11 @@ pub enum Command {
     Subnotes {
         #[command(subcommand)]
         action: SubnotesCmd,
+    },
+    /// Manage the selected vault's todo.txt using physical lines and file revisions.
+    Tasks {
+        #[command(subcommand)]
+        action: TasksCmd,
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
@@ -159,6 +165,56 @@ pub struct SearchArgs {
     pub mode: crate::search::MatchMode,
     #[command(flatten)]
     pub page: Pagination,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TasksCmd {
+    /// List all nonempty task lines, including completed and unprioritized tasks.
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Append one task line; create todo.txt explicitly if absent.
+    Add {
+        #[arg(long)]
+        if_match: Option<String>,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Replace exactly one task line.
+    Update {
+        #[command(flatten)]
+        target: TaskTarget,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Mark one task complete, adding today's local completion date.
+    Complete {
+        #[command(flatten)]
+        target: TaskTarget,
+    },
+    /// Remove one task's completion marker and parsed completion date.
+    Reopen {
+        #[command(flatten)]
+        target: TaskTarget,
+    },
+    /// Permanently remove one physical task line, with explicit confirmation.
+    Delete {
+        #[command(flatten)]
+        target: TaskTarget,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct TaskTarget {
+    /// One-based physical line number, including blank lines in the count.
+    #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+    pub line: u32,
+    /// Revision of the complete saved todo.txt source.
+    #[arg(long)]
+    pub if_match: String,
 }
 
 #[derive(Subcommand, Debug)]

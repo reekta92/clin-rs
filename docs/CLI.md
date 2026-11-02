@@ -217,6 +217,25 @@ List and search use deterministic parent-path/ID order with `--limit` and `--off
 
 Mutations use the same guarded collection replacement as the TUI, with recovery coordination and stale-edit protection. Corrupt, oversized, symlinked, and non-regular databases cannot be overwritten. Existing opaque legacy payloads belonging to other parents are preserved. A durability failure after publication reports `published: true` and includes the committed parent, ID, and revision under `result`; inspect these details before retrying creation. As with ordinary notes, programs that ignore Clin's locks remain outside cooperative exclusion.
 
+## Tasks
+
+```sh
+clin tasks list --json --limit 100 --offset 0
+clin tasks add --body '(A) 2026-11-02 Review +project @work'
+clin tasks update 3 --if-match REVISION --body 'Updated task +project'
+clin tasks complete 3 --if-match REVISION
+clin tasks reopen 3 --if-match REVISION
+clin tasks delete 3 --if-match REVISION --yes
+```
+
+Tasks address the selected vault's public `todo.txt`. Listing never creates the file: a missing file returns `exists: false`, `revision: null`, and an empty collection. All nonempty physical lines are listed in source order, including completed tasks, unprioritized tasks, and text with unrecognized syntax. Each item returns its one-based physical line number, exact task text, completion state, priority, and recognized dates using the existing todo.txt parser. Blank lines count toward line numbers and remain untouched. The TUI widget's priority/date filter does not limit CLI results.
+
+Update, complete, reopen, and delete require a line number and the revision of the complete file, so identical task text cannot redirect an edit after another line changes. Add optionally accepts `--if-match` for an existing file and creates `todo.txt` explicitly when missing. Add and update require one ordinary content input; a single trailing LF or CRLF is accepted, while empty, multiline, and NUL-containing input is rejected. Add appends a newline-terminated task using the file's first existing newline style, or LF for a new file.
+
+Complete preserves priority, creation date, description, and metadata, adding an `x` marker and today's local completion date. Reopen removes the marker and the parser's recognized completion date; it keeps creation dates and unrecognized text. Repeating either operation in its current state reports `changed: false`. Delete permanently removes the complete selected physical line and requires `--yes`.
+
+Edits preserve unrelated bytes, BOMs, existing line terminators, and permissions. Task files use the ordinary 16 MiB bounded document owner, native writer coordination, source baseline checks, and recovery gating. Symlink aliases, malformed UTF-8, read-only publication, and stale revisions fail without replacing current bytes. A publication followed by a durability failure includes `published: true` and the committed result. Task commands do not require the optional TUI widget to be visible.
+
 ## Properties, tags, and pinning
 
 Property mutation applies to Markdown and validates declared property types. Values supplied through `--value` are JSON, including quoted JSON strings.

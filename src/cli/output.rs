@@ -21,6 +21,21 @@ pub(crate) struct Output {
 }
 
 impl Output {
+    pub fn after_publication(self, publication: Result<()>) -> Result<Self> {
+        publication.map_err(|error| {
+            if let Some(failure) = error.downcast_ref::<OperationError>()
+                && failure.code == ErrorCode::PartialCompletion
+                && failure.details["published"] == true
+            {
+                let mut failure = failure.clone();
+                failure.details["result"] = self.data.clone();
+                return anyhow::Error::new(failure).context(error);
+            }
+            error
+        })?;
+        Ok(self)
+    }
+
     pub fn new(data: impl Serialize, text: impl Into<String>) -> Result<Self> {
         Ok(Self {
             data: serde_json::to_value(data)?,
@@ -101,6 +116,36 @@ pub(crate) fn write_error(error: &anyhow::Error, json: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_failures_retain_committed_results_without_claiming_unpublished_work() {
+        let mut failure =
+            OperationError::new(ErrorCode::PartialCompletion, "directory sync failed");
+        failure.details = serde_json::json!({"published": true, "path": "todo.txt"});
+        let error = Output::new(serde_json::json!({"line": 2, "revision": "saved"}), "")
+            .unwrap()
+            .after_publication(Err(failure.into()))
+            .err()
+            .unwrap();
+        let failure = error.downcast_ref::<OperationError>().unwrap();
+        assert_eq!(failure.details["result"]["revision"], "saved");
+        assert_eq!(failure.details["result"]["line"], 2);
+        assert_eq!(failure.details["path"], "todo.txt");
+        let error = Output::new(serde_json::json!({"line": 2}), "")
+            .unwrap()
+            .after_publication(Err(OperationError::new(ErrorCode::Busy, "busy").into()))
+            .err()
+            .unwrap();
+        assert_eq!(error_code(&error), ErrorCode::Busy);
+        assert!(
+            error
+                .downcast_ref::<OperationError>()
+                .unwrap()
+                .details
+                .get("result")
+                .is_none()
+        );
+    }
 
     #[test]
     fn failure_classification_preserves_typed_causes_without_matching_messages() {

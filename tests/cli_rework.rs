@@ -543,6 +543,248 @@ fn subnotes_reject_corrupt_databases_and_concurrent_stale_replacements() {
 }
 
 #[test]
+fn tasks_list_all_supported_lines_without_initializing_missing_files() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    let missing = vault.json(&["tasks", "list"]);
+    assert_eq!(missing["exists"], false);
+    assert_eq!(missing["revision"], Value::Null);
+    assert_eq!(missing["items"], serde_json::json!([]));
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let source = "\u{feff}plain task\r\n\r\nx (A) 2024-05-02 2024-05-01 done\n(B) 2024-05-01 家  +项目 @iş due:yarın\n(é) malformed\n2024-02-30 invalid";
+    fs::write(vault.root.join("todo.txt"), source).unwrap();
+    let before = snapshot(vault.directory.path());
+    let all = vault.json(&["tasks", "list"]);
+    assert_eq!(all["total"], 5);
+    assert_eq!(all["items"][0]["line"], 1);
+    assert_eq!(all["items"][0]["text"], "plain task");
+    assert_eq!(all["items"][1]["line"], 3);
+    assert_eq!(all["items"][1]["completed"], true);
+    assert_eq!(all["items"][1]["priority"], "A");
+    assert_eq!(all["items"][1]["completion_date"], "2024-05-02");
+    assert_eq!(all["items"][1]["creation_date"], "2024-05-01");
+    let page = vault.json(&["tasks", "list", "--limit", "1", "--offset", "3"]);
+    assert_eq!(page["items"][0]["text"], "(é) malformed");
+    assert_eq!(page["next_offset"], 4);
+    assert_eq!(page["revision"], all["revision"]);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn tasks_mutations_preserve_lines_and_reject_stale_identity() {
+    let vault = Vault::new();
+    let made = vault.json(&["tasks", "add", "--body", "(A) 2024-05-01 duplicate"]);
+    assert_eq!(made["line"], 1);
+    let second = vault.json(&[
+        "tasks",
+        "add",
+        "--body",
+        "(A) 2024-05-01 duplicate\n",
+        "--if-match",
+        made["revision"].as_str().unwrap(),
+    ]);
+    assert_eq!(second["line"], 2);
+    let revision = second["revision"].as_str().unwrap();
+    let complete = vault.json(&["tasks", "complete", "2", "--if-match", revision]);
+    let source = fs::read(vault.root.join("todo.txt")).unwrap();
+    assert!(source.starts_with(b"(A) 2024-05-01 duplicate\n"));
+    assert_eq!(
+        vault.json(&["tasks", "list"])["items"][1]["completed"],
+        true
+    );
+    let current = complete["revision"].as_str().unwrap();
+    let noop = vault.json(&["tasks", "complete", "2", "--if-match", current]);
+    assert_eq!(noop["changed"], false);
+    assert_eq!(noop["revision"], current);
+    assert_eq!(fs::read(vault.root.join("todo.txt")).unwrap(), source);
+    error(
+        vault.run(&[
+            "--json",
+            "tasks",
+            "update",
+            "2",
+            "--if-match",
+            revision,
+            "--body",
+            "lost",
+        ]),
+        4,
+        "stale_revision",
+    );
+    let reopened = vault.json(&["tasks", "reopen", "2", "--if-match", current]);
+    assert_eq!(reopened["revision"], revision);
+    assert_eq!(
+        vault.json(&["tasks", "reopen", "2", "--if-match", revision])["changed"],
+        false
+    );
+    let updated = vault.json(&[
+        "tasks",
+        "update",
+        "2",
+        "--if-match",
+        revision,
+        "--body",
+        " 家  +项目 @iş due:yarın",
+    ]);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("todo.txt")).unwrap(),
+        "(A) 2024-05-01 duplicate\n 家  +项目 @iş due:yarın\n"
+    );
+    let revision = updated["revision"].as_str().unwrap();
+    error(
+        vault.run(&["--json", "tasks", "delete", "1", "--if-match", revision]),
+        2,
+        "invalid_input",
+    );
+    for line in ["3", "99"] {
+        error(
+            vault.run(&["--json", "tasks", "complete", line, "--if-match", revision]),
+            3,
+            "not_found",
+        );
+    }
+    for input in ["", "one\ntwo", "one\r"] {
+        error(
+            vault.run(&[
+                "--json",
+                "tasks",
+                "update",
+                "2",
+                "--if-match",
+                revision,
+                "--body",
+                input,
+            ]),
+            2,
+            "invalid_input",
+        );
+    }
+    vault.json(&["tasks", "delete", "1", "--if-match", revision, "--yes"]);
+    error(
+        vault.run(&[
+            "--json",
+            "tasks",
+            "update",
+            "1",
+            "--if-match",
+            revision,
+            "--body",
+            "lost",
+        ]),
+        4,
+        "stale_revision",
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("todo.txt")).unwrap(),
+        " 家  +项目 @iş due:yarın\n"
+    );
+}
+
+#[test]
+fn tasks_concurrent_updates_and_recovery_cannot_overwrite_saved_lines() {
+    let vault = Vault::new();
+    let made = vault.json(&["tasks", "add", "--body", "original"]);
+    let revision = made["revision"].as_str().unwrap();
+    let children: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|body| {
+            vault
+                .command()
+                .args([
+                    "--json",
+                    "tasks",
+                    "update",
+                    "1",
+                    "--if-match",
+                    revision,
+                    "--body",
+                    body,
+                ])
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let outcomes: Vec<_> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|output| output.status.success())
+            .count(),
+        1
+    );
+    assert!(matches!(
+        outcomes
+            .iter()
+            .find(|output| !output.status.success())
+            .unwrap()
+            .status
+            .code(),
+        Some(4 | 5)
+    ));
+    let before = fs::read(vault.root.join("todo.txt")).unwrap();
+    fs::create_dir(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    assert_eq!(vault.json(&["tasks", "list"])["total"], 1);
+    error(
+        vault.run(&["--json", "tasks", "add", "--body", "lost"]),
+        5,
+        "recovery_required",
+    );
+    assert_eq!(fs::read(vault.root.join("todo.txt")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn tasks_preserve_permissions_and_reject_aliases_and_invalid_utf8() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let vault = Vault::new();
+    let path = vault.root.join("todo.txt");
+    fs::write(&path, "first\r\nlast").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    vault.json(&["tasks", "add", "--body", "third"]);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "first\r\nlast\r\nthird\r\n"
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o440)).unwrap();
+    error(
+        vault.run(&["--json", "tasks", "add", "--body", "lost"]),
+        8,
+        "permission_denied",
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(&path, [0xff]).unwrap();
+    error(vault.run(&["--json", "tasks", "list"]), 2, "invalid_input");
+    error(
+        vault.run(&["--json", "tasks", "add", "--body", "lost"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&path).unwrap(), [0xff]);
+    let target = vault.root.join("source.txt");
+    fs::rename(&path, &target).unwrap();
+    symlink(&target, &path).unwrap();
+    error(vault.run(&["--json", "tasks", "list"]), 2, "invalid_input");
+    error(
+        vault.run(&["--json", "tasks", "add", "--body", "lost"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(target).unwrap(), [0xff]);
+}
+
+#[test]
 fn help_version_and_capabilities_do_not_read_configuration_or_initialize_vaults() {
     let vault = Vault::new();
     fs::write(&vault.config, "invalid [").unwrap();
