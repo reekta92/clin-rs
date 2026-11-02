@@ -7,6 +7,7 @@ mod discovery;
 mod folders;
 mod input;
 mod keybindings;
+mod maintenance;
 mod management;
 mod notes;
 mod output;
@@ -347,12 +348,6 @@ pub enum StorageCmd {
     Set { path: PathBuf },
     /// Reset to the default storage path.
     Reset,
-    /// Migrate data from a previous storage location.
-    Migrate {
-        /// Convert the old notes/ + templates/ layout instead of preserving vault-relative paths.
-        #[arg(long)]
-        legacy_layout: bool,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -441,6 +436,8 @@ pub enum VaultsCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum MaintenanceCmd {
+    /// Copy a vault explicitly, preserving its source and reporting per-file outcomes.
+    Migrate(MigrationArgs),
     /// Inspect recovery status without changing the vault.
     Inspect,
     /// Replay supported recovery records; retain conflicts and editor-only drafts.
@@ -448,6 +445,23 @@ pub enum MaintenanceCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct MigrationArgs {
+    /// Existing source vault. No source is guessed from local state.
+    #[arg(long)]
+    pub from: PathBuf,
+    /// Destination; defaults to the selected --vault or configured storage path.
+    #[arg(long)]
+    pub to: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "error")]
+    pub conflict: crate::migration::ConflictPolicy,
+    /// Convert notes/ to the root and templates/ to .clin/templates/.
+    #[arg(long)]
+    pub legacy_layout: bool,
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use super::context::CommandContext;
 use super::output::Output;
-use super::{CacheCmd, Command, MaintenanceCmd, StorageCmd, TemplatesCmd};
+use super::{CacheCmd, Command, TemplatesCmd};
 use crate::operation::{ErrorCode, OperationError};
 use anyhow::Result;
 use serde_json::json;
@@ -9,12 +9,6 @@ use std::fs;
 /// Read and explicit maintenance commands that need no TUI initialization.
 pub(crate) fn run(context: &CommandContext, command: &Command) -> Result<Option<Output>> {
     let output = match command {
-        Command::Storage {
-            action: StorageCmd::Show,
-        } => Output::new(
-            json!({"path": context.vault}),
-            format!("{}\n", context.vault.display()),
-        )?,
         Command::Templates {
             action: TemplatesCmd::List { page },
         } => {
@@ -81,42 +75,6 @@ pub(crate) fn run(context: &CommandContext, command: &Command) -> Result<Option<
                             }
                         ),
                     )?
-                }
-            }
-        }
-        Command::Maintenance { action } => {
-            let storage = context.storage()?;
-            let before = storage.document_recovery_records()?;
-            match action {
-                MaintenanceCmd::Inspect => Output::new(
-                    json!({"vault": storage.data_dir, "records": before, "recovery_required": !before.is_empty()}),
-                    format!("Recovery required: {}\n", !before.is_empty()),
-                )?,
-                MaintenanceCmd::Recover { yes } => {
-                    if !yes {
-                        return Err(OperationError::new(
-                            ErrorCode::InvalidInput,
-                            "Recovery requires --yes.",
-                        )
-                        .into());
-                    }
-                    let warnings = storage.recover_documents_explicit()?;
-                    let retained = storage.document_recovery_records()?;
-                    let removed: Vec<_> = before
-                        .into_iter()
-                        .filter(|path| !retained.contains(path))
-                        .collect();
-                    let remaining = !retained.is_empty();
-                    let mut output = Output::new(
-                        json!({"vault": storage.data_dir, "recovery_required": remaining, "complete": !remaining, "records_removed": removed, "records_retained": retained}),
-                        format!("Recovery required: {remaining}\n"),
-                    )?;
-                    output.warnings = warnings;
-                    if remaining {
-                        output.warnings.push("Records remain for inspection; editor-only drafts require the TUI and legacy encrypted records require the previous release.".to_owned());
-                    }
-                    output.partial = remaining;
-                    output
                 }
             }
         }

@@ -10,7 +10,7 @@ Technical docs for the setup wizard (`ViewMode::Setup`) — a first-run / onboar
 
 `ViewMode::Setup` is a first-run wizard, reopenable from command palette. It
 selects vault plus appearance and keybind preset. Vault changes rebootstrap
-same process; content is never copied. Use `clin storage migrate` explicitly.
+same process; content is never copied. Use `clin maintenance migrate --from SOURCE --yes` explicitly.
 
 Palette-launched Theme and Navigation Preset selectors stay inside the palette.
 Changes preview immediately but remain pending until **Finish Setup**; Cancel

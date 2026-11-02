@@ -91,11 +91,30 @@ fn atomic_write_impl(path: &Path, data: &[u8], mode: Option<u32>, replace: bool)
 
 /// Stream a regular file into an atomic publication, retaining source permissions.
 pub fn atomic_copy(source: &Path, destination: &Path, replace: bool) -> Result<()> {
+    atomic_copy_impl(source, destination, replace, None)
+}
+
+pub(crate) fn atomic_copy_checked(
+    source: &Path,
+    destination: &Path,
+    replace: bool,
+    expected: &[u8; 32],
+) -> Result<()> {
+    atomic_copy_impl(source, destination, replace, Some(expected))
+}
+
+fn atomic_copy_impl(
+    source: &Path,
+    destination: &Path,
+    replace: bool,
+    expected: Option<&[u8; 32]>,
+) -> Result<()> {
     anyhow::ensure!(
         fs::symlink_metadata(source)?.is_file(),
         "copy source must be a regular non-symlink file"
     );
     let mut source = fs::File::open(source)?;
+    let before = source.metadata()?;
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -112,7 +131,41 @@ pub fn atomic_copy(source: &Path, destination: &Path, replace: bool) -> Result<(
     #[cfg(not(unix))]
     let mode = None;
     atomic_publish(destination, mode, replace, |file| {
-        std::io::copy(&mut source, file)?;
+        let copied = if let Some(expected) = expected {
+            use std::io::{Read, Write};
+            let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut buffer = [0; 16 * 1024];
+            let mut copied = 0u64;
+            loop {
+                let count = source.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                digest.update(&buffer[..count]);
+                file.write_all(&buffer[..count])?;
+                copied += count as u64;
+            }
+            anyhow::ensure!(
+                digest.finish().as_ref() == expected,
+                crate::operation::OperationError::new(
+                    crate::operation::ErrorCode::StaleRevision,
+                    "Copy source changed; destination retained."
+                )
+            );
+            copied
+        } else {
+            std::io::copy(&mut source, file)?
+        };
+        let after = source.metadata()?;
+        anyhow::ensure!(
+            copied == before.len()
+                && after.len() == before.len()
+                && after.modified().ok() == before.modified().ok(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::StaleRevision,
+                "Copy source changed during reading; destination retained."
+            )
+        );
         Ok(())
     })
 }
@@ -337,6 +390,26 @@ pub fn can_run(bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_copy_does_not_publish_bytes_outside_the_expected_revision() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        fs::write(&source, b"new bytes")?;
+        fs::write(&destination, b"retained")?;
+        assert!(atomic_copy_checked(&source, &destination, true, &[0; 32]).is_err());
+        assert_eq!(fs::read(&destination)?, b"retained");
+        let digest = ring::digest::digest(&ring::digest::SHA256, b"new bytes");
+        atomic_copy_checked(
+            &source,
+            &destination,
+            true,
+            &digest.as_ref().try_into().unwrap(),
+        )?;
+        assert_eq!(fs::read(destination)?, b"new bytes");
+        Ok(())
+    }
 
     #[test]
     fn atomic_copies_preserve_bytes_permissions_and_existing_destinations() -> Result<()> {

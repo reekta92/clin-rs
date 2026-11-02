@@ -476,12 +476,12 @@ clin vaults init                  Create the selected vault directory explicitly
 clin vaults list/add/remove/rename Manage registry entries and display names; preserve vault files
 clin maintenance inspect          Inspect pending recovery records without changes
 clin maintenance recover --yes    Recover supported records; retain conflicts
+clin maintenance migrate --from SOURCE --yes Copy an explicit vault source to the selected vault
+clin maintenance migrate --from SOURCE --to DEST --yes Copy to an explicit destination
 
 clin storage show                 Show storage path
-clin storage set <PATH>           Set a custom (absolute) storage path
-clin storage reset                Reset to default storage path
-clin storage migrate              Migrate data from a previous location
-clin storage migrate --legacy-layout Convert the old notes/ + templates/ layout
+clin storage set <PATH>           Select a custom absolute path; does not move or initialize data
+clin storage reset                Select the default storage path; does not move data
 
 clin keybinds get [SCOPE] [ACTION] Inspect effective bindings and the preset file path
 clin keybinds export              Export keybinds as TOML

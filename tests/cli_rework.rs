@@ -686,6 +686,237 @@ fn explicit_recovery_requires_confirmation_and_retains_unreadable_records() {
 }
 
 #[test]
+fn explicit_migration_requires_confirmation_and_reports_complete_file_outcomes() {
+    let vault = Vault::new();
+    let source = vault.directory.path().join("source");
+    fs::create_dir_all(source.join("attachments")).unwrap();
+    fs::create_dir_all(source.join(".clin/templates")).unwrap();
+    fs::write(source.join("a.md"), "exact\r\nsource").unwrap();
+    fs::write(source.join("attachments/image.png"), [0, 255, 7]).unwrap();
+    fs::write(
+        source.join(".clin/templates/template.toml"),
+        "opaque template",
+    )
+    .unwrap();
+    let original_config = fs::read(&vault.config).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "maintenance",
+            "migrate",
+            "--from",
+            source.to_str().unwrap(),
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert!(!vault.root.join("a.md").exists());
+    let report = vault.json(&[
+        "maintenance",
+        "migrate",
+        "--from",
+        source.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(report["complete"], true);
+    assert_eq!(report["copy_complete"], true);
+    assert_eq!(report["completed"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["completed"][0]["destination"],
+        ".clin/templates/template.toml"
+    );
+    assert_eq!(
+        fs::read(vault.root.join("a.md")).unwrap(),
+        b"exact\r\nsource"
+    );
+    assert_eq!(
+        fs::read(vault.root.join("attachments/image.png")).unwrap(),
+        [0, 255, 7]
+    );
+    assert_eq!(fs::read(source.join("a.md")).unwrap(), b"exact\r\nsource");
+    assert_eq!(fs::read(&vault.config).unwrap(), original_config);
+    let failure = error(
+        vault.run(&[
+            "--json",
+            "maintenance",
+            "migrate",
+            "--from",
+            source.to_str().unwrap(),
+            "--yes",
+        ]),
+        4,
+        "destination_exists",
+    );
+    assert_eq!(failure["details"]["paths"].as_array().unwrap().len(), 3);
+    let skip = vault.json(&[
+        "maintenance",
+        "migrate",
+        "--from",
+        source.to_str().unwrap(),
+        "--conflict",
+        "skip",
+        "--yes",
+    ]);
+    assert_eq!(skip["skipped"].as_array().unwrap().len(), 3);
+    fs::write(vault.root.join("a.md"), "old destination").unwrap();
+    let overwritten = vault.json(&[
+        "maintenance",
+        "migrate",
+        "--from",
+        source.to_str().unwrap(),
+        "--conflict",
+        "overwrite",
+        "--yes",
+    ]);
+    assert!(
+        overwritten["completed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["overwritten"] == true)
+    );
+    assert_eq!(
+        fs::read(vault.root.join("a.md")).unwrap(),
+        b"exact\r\nsource"
+    );
+}
+
+#[test]
+fn legacy_migration_is_explicit_and_preserves_unmapped_root_files() {
+    let vault = Vault::new();
+    let source = vault.directory.path().join("legacy");
+    let target = vault.directory.path().join("converted");
+    fs::create_dir_all(source.join("notes/nested")).unwrap();
+    fs::create_dir(source.join("templates")).unwrap();
+    fs::write(source.join("notes/nested/note.md"), "legacy body").unwrap();
+    fs::write(source.join("templates/meeting.toml"), "template").unwrap();
+    fs::write(source.join("root.base"), "base").unwrap();
+    let report = vault.json(&[
+        "maintenance",
+        "migrate",
+        "--from",
+        source.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+        "--legacy-layout",
+        "--yes",
+    ]);
+    assert_eq!(report["complete"], true);
+    assert_eq!(
+        fs::read(target.join("nested/note.md")).unwrap(),
+        b"legacy body"
+    );
+    assert_eq!(
+        fs::read(target.join(".clin/templates/meeting.toml")).unwrap(),
+        b"template"
+    );
+    assert_eq!(fs::read(target.join("root.base")).unwrap(), b"base");
+    assert_eq!(
+        fs::read(source.join("notes/nested/note.md")).unwrap(),
+        b"legacy body"
+    );
+    let nested = source.join("forbidden");
+    error(
+        vault.run(&[
+            "--json",
+            "maintenance",
+            "migrate",
+            "--from",
+            source.to_str().unwrap(),
+            "--to",
+            nested.to_str().unwrap(),
+            "--yes",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert!(!nested.exists());
+}
+
+#[test]
+fn storage_selection_does_not_initialize_or_move_data_and_matching_migration_clears_only_its_record()
+ {
+    let vault = Vault::new();
+    let original = vault.root.to_str().unwrap();
+    let destination = vault.directory.path().join("new-vault");
+    vault.json(&[
+        "config",
+        "set",
+        "core.storage_path",
+        "--value",
+        &serde_json::to_string(original).unwrap(),
+    ]);
+    fs::write(vault.root.join("a.md"), "retained source").unwrap();
+    let selected = vault.json(&["storage", "set", destination.to_str().unwrap()]);
+    assert_eq!(selected["changed"], true);
+    assert!(!destination.exists());
+    assert_eq!(
+        fs::read(vault.root.join("a.md")).unwrap(),
+        b"retained source"
+    );
+    let inspection = vault.json(&["maintenance", "inspect"]);
+    assert_eq!(inspection["migration"]["previous_path"], original);
+    let state_path = PathBuf::from(inspection["state_path"].as_str().unwrap());
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["goals"]["words_written"] = serde_json::json!(42);
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let migrated = vault.json(&[
+        "maintenance",
+        "migrate",
+        "--from",
+        original,
+        "--to",
+        destination.to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(migrated["state_record_cleared"], true);
+    let state: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+    assert_eq!(state["goals"]["words_written"], 42);
+    assert_eq!(
+        vault.json(&["maintenance", "inspect"])["migration"],
+        Value::Null
+    );
+    assert_eq!(vault.json(&["storage", "show"])["path"], original);
+    vault.json(&["storage", "reset"]);
+    assert_eq!(
+        vault.json(&["config", "get", "core.storage_path"])["value"],
+        Value::Null
+    );
+}
+
+#[test]
+fn corrupt_local_state_is_retained_and_published_storage_selection_is_reported_as_partial() {
+    let vault = Vault::new();
+    let inspection = vault.json(&["maintenance", "inspect"]);
+    let path = PathBuf::from(inspection["state_path"].as_str().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "invalid state [").unwrap();
+    let target = vault.directory.path().join("selected");
+    let output = vault.run(&["--json", "storage", "set", target.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(7));
+    let publication: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(publication["data"]["published"], true);
+    assert_eq!(failure["error"]["code"], "partial_completion");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid state [");
+    assert_eq!(
+        vault.json(&["config", "get", "core.storage_path"])["value"],
+        target.to_string_lossy().as_ref()
+    );
+    let before = fs::read(&path).unwrap();
+    let output = vault.run(&["--json", "maintenance", "inspect"]);
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!path.parent().unwrap().read_dir().unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("corrupt")
+    }));
+}
+
+#[test]
 fn cache_reset_removes_only_the_selected_vault_cache() {
     let vault = Vault::new();
     let status = vault.json(&["cache", "status"]);

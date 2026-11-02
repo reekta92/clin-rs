@@ -25,25 +25,33 @@ If an external-editor save fails, its input stays in the built-in editor and
 private recovery storage. If recovery storage also fails, clin retains the
 temporary file and reports its path; save a copy before your OS clears temporary files.
 
-`clin storage migrate` copies the complete vault, including attachments, `.base` files, `.obsidian` settings, subnotes, templates, and recovery records. It rejects symlink traversal, nested source/destination vaults, live recovery owners, and read failures. Source data remains in place; external legacy keys still require a separate copy.
+`clin maintenance migrate --from SOURCE --yes` copies the complete vault, including attachments, `.base` files, `.obsidian` settings, subnotes, templates, and recovery records. It rejects symlink traversal, nested source/destination vaults, live recovery owners, and read failures. Source data remains in place; external legacy keys still require a separate copy.
 
-`storage set` changes the active path and records the previous path; it does not
-copy files. To copy an existing configured vault into a new location:
+`storage set` changes the configured default and records the previous path; it does not
+create a vault or copy files. To copy an existing vault into a new location:
 
 ```sh
 clin storage set /absolute/path/to/new-vault
-clin storage migrate
+clin maintenance migrate --from /absolute/path/to/old-vault --yes
 ```
 
-Migration uses the recorded previous location as source and the active vault as
-destination. With no usable record, it can offer the default vault as a fallback.
-Review the printed paths and any collision prompts. Close other Clin sessions
-before migrating, then verify destination contents before removing the source.
+Migration always requires an explicit source. The destination defaults to the
+selected vault, or use `--to DEST`. Existing files fail preflight unless
+`--conflict skip` or `--conflict overwrite` is selected explicitly. There are no
+interactive collision prompts. Close other Clin sessions before migrating,
+then verify per-file results and destination contents before removing the source.
+Failures retain completed copies and report remaining work; no batch rollback is implied.
 
 Migration preserves root-relative paths even when all notes live in `notes/`.
-Use `clin storage migrate --legacy-layout` only to convert the old layout:
+Use `clin maintenance migrate --from SOURCE --legacy-layout --yes` only to convert the old layout:
 `notes/` contents move to the vault root and `templates/` contents move to
 `.clin/templates/`. Private vault metadata is copied in either case.
+
+Migration clears only a matching pending record after an unskipped complete copy.
+Invalid local state is retained. If storage selection was saved but its state
+record failed, status 7 reports `published: true` and `migration_recorded: false`.
+If copying succeeded but state cleanup failed, results contain `copy_complete: true`,
+`complete: false`, and `state_error`. Inspect these results before retrying.
 
 ## Safe note saving
 
@@ -89,3 +97,5 @@ Core note automation now uses paths including extensions. `notes create` always 
 Replace `config show` with `config path` and add `--yes` to `config reset`. Configuration can be queried and updated without opening a vault. TUI settings now merge unrelated concurrent changes and reject conflicting changes to the same field. Library callers must use a mutable configuration when calling `ClinConfig::save`, which refreshes its effective values and persistence baseline.
 
 Replace `keybinds show` with `keybinds get`; its JSON result includes the preset file path. Keybinding reset requires `--yes`. Empty keybinding arrays now explicitly disable their action. Startup default generation cannot replace a concurrently created override, and legacy flat keybinding files are retained after copying into the preset directory.
+
+Replace `storage migrate` with `maintenance migrate --from SOURCE --yes`. Storage selection no longer initializes the destination. Use explicit `vaults init` or migration before ordinary vault commands. Inspect the [migration contract](CLI.md#explicit-migration) for collision policies, partial completion, and state cleanup.

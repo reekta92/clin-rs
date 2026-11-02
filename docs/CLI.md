@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, configuration operations, management queries, and explicit maintenance commands have the contracts below. The remaining management mutations retain human output while their migration continues. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, configuration, vault and keybinding management, and explicit maintenance commands have the contracts below. Template initialization still retains its previous human output. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -24,16 +24,31 @@ Note commands require an existing vault. An explicit `--config FILE` must exist 
 clin --vault /path/to/new-vault vaults init
 clin maintenance inspect --json
 clin maintenance recover --yes --json
+clin maintenance migrate --from /path/to/source --to /path/to/destination --yes --json
 clin storage show --json
+clin storage set /path/to/destination --json
+clin storage reset --json
 clin config path --json
 clin keybinds export --json
 clin cache status --json
 clin cache reset --json
 ```
 
-`vaults init` creates the selected vault directory without migration, recovery, or configuration changes. Repeating it reports `changed: false`. `maintenance inspect` lists pending recovery records without modifying them. Explicit recovery requires `--yes`, reports a busy lease when a TUI recovery worker is active, and retains conflicts or corrupt records. Retained records produce exit status 7 with `records_removed`, `records_retained`, and `complete: false`. Editor-only drafts require the TUI; legacy encrypted records require the previous release.
+`vaults init` creates the selected vault directory without migration, recovery, or configuration changes. Repeating it reports `changed: false`. `maintenance inspect` reports the selected vault's existence, pending recovery records, local state path, and pending migration without modifying them. It works before the vault is initialized. Unreadable, corrupt, empty, or unsupported state is retained and reported as a partial result. Explicit recovery requires `--yes`, reports a busy lease when a TUI recovery worker is active, and retains conflicts or corrupt records. Retained records produce exit status 7 with `records_removed`, `records_retained`, and `complete: false`. Editor-only drafts require the TUI; legacy encrypted records require the previous release.
 
 `storage show` reports the selected vault path. `config path` reports the config path even if the file is missing or malformed. Keybinding queries validate existing overrides without creating default files. `cache status` and `cache reset` address only the selected vault's scoped summary cache; reset preserves legacy caches and other vaults' caches.
+
+`storage set` and `storage reset` update the future configured default through coordinated config publication. They do not create a vault or copy data. Use `vaults init` for an empty destination or explicit migration for existing data. A command-level `--vault` selects queries and migration's default destination; it does not replace the configured default being updated by set/reset. Selection records the earliest pending source and the latest destination in local state. If configuration publication succeeds but recording fails, exit status 7 includes `published: true` and `migration_recorded: false`; inspect these fields before retrying.
+
+### Explicit migration
+
+Migration requires `--from SOURCE` and `--yes`; it never infers a source or prompts. `--to DEST` defaults to the command's selected vault. Neither path changes the configured default. The source remains intact, including attachments, hidden files, legacy payloads, and recovery records. Native lock files stay local. Close active Clin sessions first: migration requires exclusive recovery ownership and coordinates calendar and document writers for both roots.
+
+The complete source tree is checked before copying files. Symlinks, special files, nested roots, incompatible legacy mappings, and structural collisions fail. The default `--conflict error` reports existing file collisions without copying data. Choose `--conflict skip` to retain existing files or `--conflict overwrite` to replace preflighted existing files. New destination files and changed sources/destinations detected after preflight stop execution without overwriting them. Other programs that ignore Clin locks remain outside cooperative exclusion.
+
+Results report `completed`, `skipped`, `directories_created`, `failed`, and `unattempted` in deterministic order. A failure after publication retains completed copies and returns partial status 7; there is no batch rollback. Successful policy execution has `copy_complete: true`, including deliberate skips. A pending migration record is cleared only after an unskipped copy matching both its source and destination. `state_record_cleared` reports cleanup; a cleanup failure returns overall `complete: false`, `copy_complete: true`, and `state_error` while retaining local state.
+
+Normal migration preserves vault-relative paths. Add `--legacy-layout` only for the old layout: `notes/` contents map to the root and `templates/` contents map to `.clin/templates/`. Other root assets remain at their existing relative paths. Verify destination contents before removing any source files or external legacy keys.
 
 ## Vault registry
 

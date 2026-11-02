@@ -28,7 +28,7 @@ pub struct LocalState {
     /// Schema version (currently 1).
     pub version: u32,
     /// Storage‑migration record, set by `storage set`/`storage reset` and
-    /// cleared by `storage migrate`.
+    /// cleared by a matching successful `maintenance migrate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_migration: Option<StorageMigrationState>,
     /// Global daily goals progress.
@@ -75,6 +75,34 @@ pub struct VaultState {
 }
 
 impl LocalState {
+    /// Inspect state without quarantining, replacing, or downgrading its source.
+    pub fn read_existing(path: &Path) -> Result<Self> {
+        let raw = match crate::storage::documents::read_bounded_text(path, 16 * 1024 * 1024) {
+            Ok(raw) => raw,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self::default_v1());
+            }
+            Err(error) => return Err(error),
+        };
+        let state: Self = serde_json::from_str(&raw).map_err(|error| {
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                format!("Invalid local state; source retained: {error}"),
+            )
+        })?;
+        anyhow::ensure!(
+            state.version == LOCAL_STATE_VERSION,
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::Unsupported,
+                "Local state version is unsupported; source retained."
+            )
+        );
+        Ok(state)
+    }
     /// Load state from `path`, returning v1 defaults if the file is missing.
     ///
     /// * Missing / empty file → returns default v1 state.
@@ -155,6 +183,20 @@ impl LocalState {
     where
         F: FnOnce(&mut Self) -> Result<()>,
     {
+        Self::update_using(path, f, Self::load)
+    }
+
+    pub(crate) fn update_strict<F>(path: &Path, f: F) -> Result<Self>
+    where
+        F: FnOnce(&mut Self) -> Result<()>,
+    {
+        Self::update_using(path, f, Self::read_existing)
+    }
+
+    fn update_using<F>(path: &Path, f: F, read: fn(&Path) -> Result<Self>) -> Result<Self>
+    where
+        F: FnOnce(&mut Self) -> Result<()>,
+    {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).context("failed to create state directory")?;
         }
@@ -176,7 +218,7 @@ impl LocalState {
             .open(lock_path)
             .context("failed to open state lock")?;
         lock.lock().context("failed to lock state")?;
-        let mut state = Self::load(path)?;
+        let mut state = read(path)?;
         f(&mut state)?;
         state.save(path)?;
         Ok(state)
@@ -227,8 +269,12 @@ impl LocalState {
 }
 
 /// Record a pending migration while keeping earliest source across vault switches.
-pub fn record_storage_migration(state_path: &Path, previous: &Path, target: &Path) -> Result<()> {
-    LocalState::update(state_path, |state| {
+pub fn record_storage_migration(
+    state_path: &Path,
+    previous: &Path,
+    target: &Path,
+) -> Result<LocalState> {
+    LocalState::update_strict(state_path, |state| {
         match &mut state.storage_migration {
             Some(migration) => migration.target_path = target.to_path_buf(),
             None => {
@@ -239,8 +285,7 @@ pub fn record_storage_migration(state_path: &Path, previous: &Path, target: &Pat
             }
         }
         Ok(())
-    })?;
-    Ok(())
+    })
 }
 /// Canonicalize a vault path for use as a state key.
 ///
@@ -302,6 +347,27 @@ struct VersionOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_reads_and_updates_preserve_corrupt_or_future_state() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.json");
+        for source in ["", "invalid [", "{}", "{\"version\":999}"] {
+            std::fs::write(&path, source).unwrap();
+            assert!(LocalState::read_existing(&path).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            assert!(!root.path().join("state.json.lock").exists());
+        }
+        assert!(LocalState::update_strict(&path, |_| Ok(())).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"version\":999}");
+        assert!(!root.path().read_dir().unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("corrupt")
+        }));
+    }
     use tempfile::TempDir;
 
     fn state_path(tmp: &TempDir) -> PathBuf {

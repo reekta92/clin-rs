@@ -659,6 +659,10 @@ impl ClinConfig {
 
     pub(crate) fn save_at(&mut self, path: &Path, wait: bool) -> Result<()> {
         let locked = document::ConfigFile::lock(path, wait)?;
+        self.save_locked(&locked)
+    }
+
+    pub(crate) fn save_locked(&mut self, locked: &document::ConfigFile) -> Result<()> {
         let config_path = &locked.path;
         let current = document::read_source(config_path)?;
         let baseline = if let Some((path, source)) = &self.saved_source {

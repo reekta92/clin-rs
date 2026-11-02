@@ -41,7 +41,7 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct OperationError {
     pub code: ErrorCode,
     pub message: String,
@@ -66,3 +66,28 @@ impl fmt::Display for OperationError {
     }
 }
 impl std::error::Error for OperationError {}
+
+pub fn error_code(error: &anyhow::Error) -> ErrorCode {
+    if let Some(error) = error.downcast_ref::<OperationError>() {
+        return error.code;
+    }
+    if let Some(std::fs::TryLockError::WouldBlock) = error.downcast_ref::<std::fs::TryLockError>() {
+        return ErrorCode::Busy;
+    }
+    if let Some(error) = error.downcast_ref::<std::io::Error>() {
+        return match error.kind() {
+            std::io::ErrorKind::NotFound => ErrorCode::NotFound,
+            std::io::ErrorKind::AlreadyExists => ErrorCode::DestinationExists,
+            std::io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+            std::io::ErrorKind::WouldBlock => ErrorCode::Busy,
+            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData => {
+                ErrorCode::InvalidInput
+            }
+            std::io::ErrorKind::TimedOut => ErrorCode::Timeout,
+            std::io::ErrorKind::Interrupted => ErrorCode::Interrupted,
+            std::io::ErrorKind::Unsupported => ErrorCode::Unsupported,
+            _ => ErrorCode::Internal,
+        };
+    }
+    ErrorCode::Internal
+}

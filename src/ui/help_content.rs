@@ -464,8 +464,8 @@ const ABOUT_SUGGESTIONS: &[HelpSuggestion] = &[
         "Run `` clin keybinds export `` to dump the current active keybinding config as editable TOML.",
     ),
     tip(
-        "Run database migrations",
-        "Run `` clin storage migrate `` in your terminal if you need to migrate your database or note directory.",
+        "Copy a vault explicitly",
+        "Run `` clin maintenance migrate --from SOURCE --yes `` to copy an explicit source into the selected vault. Existing files require an explicit conflict policy.",
     ),
     tip(
         "Check version",

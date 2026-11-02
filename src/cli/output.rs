@@ -60,28 +60,7 @@ impl Output {
     }
 }
 
-pub fn error_code(error: &anyhow::Error) -> ErrorCode {
-    if let Some(error) = error.downcast_ref::<OperationError>() {
-        return error.code;
-    }
-    if let Some(std::fs::TryLockError::WouldBlock) = error.downcast_ref::<std::fs::TryLockError>() {
-        return ErrorCode::Busy;
-    }
-    if let Some(error) = error.downcast_ref::<io::Error>() {
-        return match error.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            io::ErrorKind::AlreadyExists => ErrorCode::DestinationExists,
-            io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
-            io::ErrorKind::WouldBlock => ErrorCode::Busy,
-            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => ErrorCode::InvalidInput,
-            io::ErrorKind::TimedOut => ErrorCode::Timeout,
-            io::ErrorKind::Interrupted => ErrorCode::Interrupted,
-            io::ErrorKind::Unsupported => ErrorCode::Unsupported,
-            _ => ErrorCode::Internal,
-        };
-    }
-    ErrorCode::Internal
-}
+pub use crate::operation::error_code;
 
 pub(crate) fn write_error(error: &anyhow::Error, json: bool) -> u8 {
     let code = error_code(error);

@@ -816,8 +816,8 @@ fn about_help_text(
         tab,
     ));
     rows.push(about_cli_row(
-        "clin storage migrate",
-        "Migrate data from old location",
+        "clin maintenance migrate --from SOURCE --yes",
+        "Copy an explicit source to the selected vault",
         theme,
         tab,
     ));
@@ -1721,19 +1721,20 @@ mod tests {
             storage.templates_dir.display().to_string(),
             "clin --help".to_owned(),
             "clin config path".to_owned(),
+            "clin maintenance migrate --from SOURCE --yes".to_owned(),
         ] {
             assert!(
                 search_texts
                     .iter()
-                    .any(|text| text.contains(expected.as_str())),
+                    .any(|text| text.contains(&expected.to_lowercase())),
                 "About page is missing {expected:?}"
             );
         }
-        assert!(
-            !search_texts
-                .iter()
-                .any(|text| text.contains("clin config path")),
-            "About page still contains removed config-path command"
-        );
+        for retired in ["clin config show", "clin storage migrate"] {
+            assert!(
+                !search_texts.iter().any(|text| text.contains(retired)),
+                "About page still contains removed command: {retired}"
+            );
+        }
     }
 }

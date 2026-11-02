@@ -1,11 +1,9 @@
-use super::{Cli, Command, StorageCmd, TemplatesCmd};
+use super::{Cli, Command, TemplatesCmd};
 use crate::config::ClinConfig;
 use crate::storage::Storage;
-use crate::{console, migration, run_tui_session};
-use anyhow::{Context, Result};
+use crate::{console, run_tui_session};
+use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
-use std::fs;
-use std::io::{self, Write};
 
 fn parse() -> Cli {
     let matches = Cli::command()
@@ -69,6 +67,12 @@ fn execute(cli: Cli) -> Result<()> {
         return super::configuration::run(cli.config, action)?.write(cli.json);
     }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(Command::Storage { action }) = cli.command {
+        return super::maintenance::storage(&context, action)?.write(cli.json);
+    }
+    if let Some(Command::Maintenance { action }) = cli.command {
+        return super::maintenance::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Keybinds { preset, action }) = cli.command {
         return super::keybindings::run(&context, preset, action)?.write(cli.json);
     }
@@ -111,7 +115,7 @@ fn execute(cli: Cli) -> Result<()> {
         ));
     }
     match cli.command {
-        Some(Command::Storage { action }) => run_storage(action),
+        Some(Command::Storage { .. }) => unreachable!("storage dispatched above"),
         Some(Command::Keybinds { .. }) => unreachable!("keybindings dispatched above"),
         Some(Command::Templates { action }) => run_templates(action),
         Some(Command::Config { .. }) => unreachable!("config dispatched above"),
@@ -141,10 +145,11 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("notes ")
                     || path.starts_with("config ")
                     || path.starts_with("keybinds ")
+                    || path.starts_with("storage ")
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")
                     || path.starts_with("vaults ")
-                    || matches!(path.as_str(), "storage show" | "templates list");
+                    || path == "templates list";
                 paths.push(serde_json::json!({"command": path, "json": json}));
             }
         }
@@ -163,204 +168,6 @@ fn capabilities() -> Result<super::output::Output> {
         "live_control": false, "platform": std::env::consts::OS}),
         text,
     )
-}
-
-fn prompt_migrate_default(
-    to: &std::path::Path,
-    info_msg: &str,
-) -> Result<Option<std::path::PathBuf>> {
-    let default = ClinConfig::default_storage_path()?;
-    if default.exists() && default.is_dir() && default.as_path() != to {
-        println!("{}", console::info(info_msg));
-        println!(
-            "Found data at default location: {}",
-            console::path(&default)
-        );
-        print!("{}", console::warning("Migrate from there? [y/N]: "));
-        io::stdout().flush()?;
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        if input.trim().eq_ignore_ascii_case("y") {
-            Ok(Some(default))
-        } else {
-            println!("{}", console::warning("Migration cancelled."));
-            Ok(None)
-        }
-    } else {
-        anyhow::bail!("No previous storage location found. Nothing to migrate.");
-    }
-}
-
-fn run_storage(action: StorageCmd) -> Result<()> {
-    match action {
-        StorageCmd::Show => unreachable!("read command dispatched above"),
-        StorageCmd::Set { path } => {
-            let mut bootstrap = ClinConfig::load().0?;
-            let path = crate::config::expand_path(&path.to_string_lossy());
-            let old_path = bootstrap.effective_storage_path()?;
-
-            if !path.is_absolute() {
-                anyhow::bail!("Storage path must be absolute: {}", path.display());
-            }
-
-            fs::create_dir_all(&path)
-                .with_context(|| format!("failed to create directory: {}", path.display()))?;
-
-            // Record storage migration in state.json (not in config.toml)
-            if old_path.exists()
-                && old_path != path
-                && let Ok(paths) = crate::paths::AppPaths::discover(ClinConfig::config_path()?)
-            {
-                let _ = crate::local_state::record_storage_migration(
-                    &paths.state_path(),
-                    &old_path,
-                    &path,
-                );
-            }
-
-            bootstrap.set_storage_path(path.clone());
-            bootstrap.save()?;
-
-            println!(
-                "{}",
-                console::success(&format!("Storage path set to: {}", console::path(&path)))
-            );
-
-            // Check for migration hint
-            if let Ok(paths) = crate::paths::AppPaths::discover(ClinConfig::config_path()?)
-                && let Ok(state) = crate::local_state::LocalState::load(&paths.state_path())
-                && state.storage_migration.is_some()
-            {
-                println!();
-                println!(
-                    "{}",
-                    console::hint("Run 'clin storage migrate' to migrate your existing data.")
-                );
-            }
-
-            Ok(())
-        }
-        StorageCmd::Reset => {
-            let mut bootstrap = ClinConfig::load().0?;
-            let old_path = bootstrap.effective_storage_path()?;
-            let default = ClinConfig::default_storage_path()?;
-
-            // Record migration before resetting
-            if old_path != default
-                && let Ok(paths) = crate::paths::AppPaths::discover(ClinConfig::config_path()?)
-            {
-                let _ = crate::local_state::record_storage_migration(
-                    &paths.state_path(),
-                    &old_path,
-                    &default,
-                );
-            }
-
-            bootstrap.reset_storage_path();
-            bootstrap.save()?;
-            println!(
-                "{}",
-                console::success(&format!(
-                    "Storage path reset to default: {}",
-                    console::path(&default)
-                ))
-            );
-            Ok(())
-        }
-        StorageCmd::Migrate { legacy_layout } => {
-            let bootstrap = ClinConfig::load().0?;
-            let to = bootstrap.effective_storage_path()?;
-
-            // Read storage migration from state.json
-            let from = if let Ok(paths) =
-                crate::paths::AppPaths::discover(ClinConfig::config_path()?)
-            {
-                if let Ok(state) = crate::local_state::LocalState::load(&paths.state_path()) {
-                    if let Some(ref m) = state.storage_migration {
-                        let prev = m.previous_path.clone();
-                        if prev.exists() && prev.is_dir() {
-                            prev
-                        } else {
-                            match prompt_migrate_default(
-                                &to,
-                                "Recorded previous path does not exist.",
-                            )? {
-                                Some(p) => p,
-                                None => return Ok(()),
-                            }
-                        }
-                    } else {
-                        match prompt_migrate_default(&to, "No previous storage path recorded.")? {
-                            Some(p) => p,
-                            None => return Ok(()),
-                        }
-                    }
-                } else {
-                    match prompt_migrate_default(&to, "No previous storage path recorded.")? {
-                        Some(p) => p,
-                        None => return Ok(()),
-                    }
-                }
-            } else {
-                match prompt_migrate_default(&to, "No previous storage path recorded.")? {
-                    Some(p) => p,
-                    None => return Ok(()),
-                }
-            };
-
-            if from == to {
-                anyhow::bail!("Source and destination are the same. Nothing to migrate.");
-            }
-
-            println!("{}", console::bold("Migrating data:"));
-            println!("  {} {}", console::dim("From:"), console::path(&from));
-            println!("  {} {}", console::dim("To:"), console::path(&to));
-            println!();
-
-            fs::create_dir_all(&to)
-                .with_context(|| format!("failed to create destination: {}", to.display()))?;
-
-            let (migrated_count, skipped_count, _) = if legacy_layout {
-                migration::migrate_legacy_vault_with_conflict(&from, &to, None)?
-            } else {
-                migration::migrate_note_files_with_conflict(&from, &to, None)?
-            };
-
-            // Clear storage migration record after successful migration
-            if let Ok(paths) = crate::paths::AppPaths::discover(ClinConfig::config_path()?) {
-                let state_path = paths.state_path();
-                let _ = crate::local_state::LocalState::update(&state_path, |s| {
-                    s.storage_migration = None;
-                    Ok(())
-                });
-            }
-
-            println!();
-            println!("{}", console::success("Migration complete!"));
-            println!(
-                "  {} {}",
-                console::dim("Migrated:"),
-                console::bold(&format!("{migrated_count} items"))
-            );
-            if skipped_count > 0 {
-                println!(
-                    "  {} {}",
-                    console::dim("Skipped:"),
-                    console::yellow(&format!("{skipped_count} items"))
-                );
-            }
-            println!();
-            println!("Your old data remains at: {}", console::path(&from));
-            println!(
-                "{}",
-                console::dim(
-                    "Keep the source until files, subnotes, recovery records, and any external legacy keys are verified."
-                )
-            );
-
-            Ok(())
-        }
-    }
 }
 
 fn run_templates(action: TemplatesCmd) -> Result<()> {
