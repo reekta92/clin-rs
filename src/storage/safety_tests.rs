@@ -64,6 +64,30 @@ fn keybinds_follow_the_active_configuration_directory() -> Result<()> {
 }
 
 #[test]
+fn legacy_keybinding_migration_keeps_its_original_source() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    fs::create_dir_all(&storage.config_dir)?;
+    let legacy = storage.config_dir.join("keybinds.toml");
+    let source = "# retained legacy source\n[list]\nquit = ['Ctrl+q']\n";
+    fs::write(&legacy, source)?;
+    let (keybinds, warnings) =
+        storage.load_keybinds_with_preset(crate::config::KeybindPreset::Default);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        keybinds.to_toml().list[&crate::keybinds::ListAction::Quit],
+        ["Ctrl+q"]
+    );
+    assert_eq!(fs::read_to_string(legacy)?, source);
+    assert!(
+        storage
+            .keybinds_path_for_preset(crate::config::KeybindPreset::Default)
+            .is_file()
+    );
+    Ok(())
+}
+
+#[test]
 fn attachment_paths_stay_in_the_public_vault() -> Result<()> {
     let root = tempfile::tempdir()?;
     let outside = tempfile::tempdir()?;

@@ -166,7 +166,7 @@ fn management_queries_do_not_initialize_config_keybindings_or_vault_layout() {
     let before = snapshot(vault.directory.path());
     for args in [
         vec!["storage", "show"],
-        vec!["keybinds", "show"],
+        vec!["keybinds", "get"],
         vec!["keybinds", "export"],
         vec!["templates", "list"],
         vec!["config", "path"],
@@ -286,6 +286,140 @@ fn configuration_writes_report_busy_while_reads_remain_available() {
     );
     lock.unlock().unwrap();
     vault.json(&["config", "set", "goals.note_goal", "--value", "8"]);
+}
+
+#[test]
+fn keybinding_queries_and_mutations_need_no_vault_and_preserve_other_presets() {
+    let vault = Vault::new();
+    fs::remove_dir(&vault.root).unwrap();
+    let before = snapshot(vault.directory.path());
+    let queried = vault.json(&["keybinds", "get"]);
+    vault.json(&["keybinds", "export", "--preset", "vim"]);
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let path = PathBuf::from(queried["path"].as_str().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "# retain keybindings\n[list]\nquit = ['q'] # preserve comment\n",
+    )
+    .unwrap();
+    let original_config = fs::read(&vault.config).unwrap();
+    assert_eq!(
+        vault.json(&["keybinds", "set", "list", "quit", "Ctrl+q"])["changed"],
+        true
+    );
+    assert_eq!(
+        vault.json(&["keybinds", "get", "list", "quit"])["bindings"],
+        serde_json::json!(["Ctrl+q"])
+    );
+    assert_eq!(
+        vault.json(&["keybinds", "set", "list", "quit", "Ctrl+q"])["changed"],
+        false
+    );
+    let source = fs::read_to_string(&path).unwrap();
+    assert!(source.contains("# retain keybindings"));
+    assert!(source.contains("# preserve comment"));
+    let preset = vault.json(&[
+        "keybinds",
+        "set",
+        "list",
+        "quit",
+        "Ctrl+x Ctrl+q",
+        "--preset",
+        "vim",
+    ]);
+    let vim_path = PathBuf::from(preset["path"].as_str().unwrap());
+    assert_eq!(
+        vault.json(&["keybinds", "get", "list", "quit", "--preset", "vim"])["bindings"],
+        serde_json::json!(["Ctrl+x Ctrl+q"])
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert_eq!(fs::read(&vault.config).unwrap(), original_config);
+    vault.json(&["keybinds", "set", "list", "quit"]);
+    assert_eq!(
+        vault.json(&["keybinds", "get", "list", "quit"])["bindings"],
+        serde_json::json!([])
+    );
+    let before = fs::read(&path).unwrap();
+    for args in [
+        vec!["keybinds", "set", "list", "not_real", "q"],
+        vec!["keybinds", "set", "not_real", "quit", "q"],
+        vec!["keybinds", "set", "list", "quit", "BogusKeyName"],
+        vec!["keybinds", "reset"],
+    ] {
+        let mut arguments = vec!["--json"];
+        arguments.extend(args);
+        error(vault.run(&arguments), 2, "invalid_input");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let vim = fs::read(&vim_path).unwrap();
+    vault.json(&["keybinds", "reset", "--yes"]);
+    assert_ne!(
+        vault.json(&["keybinds", "get", "list", "quit"])["bindings"],
+        serde_json::json!([])
+    );
+    assert_eq!(fs::read(vim_path).unwrap(), vim);
+    assert!(!vault.root.exists());
+}
+
+#[test]
+fn keybinding_queries_report_ignored_invalid_combinations_as_partial() {
+    let vault = Vault::new();
+    let status = vault.json(&["keybinds", "get"]);
+    let path = PathBuf::from(status["path"].as_str().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[list]\nquit = ['BogusKeyName']\n").unwrap();
+    let before = snapshot(vault.directory.path());
+    let output = vault.run(&["--json", "keybinds", "get"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot(vault.directory.path()), before);
+    error(
+        vault.run(&["--json", "keybinds", "set", "list", "move_up", "k"]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&["keybinds", "reset", "--yes"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn keybinding_writes_coordinate_and_preserve_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = Vault::new();
+    let status = vault.json(&["keybinds", "get"]);
+    let path = PathBuf::from(status["path"].as_str().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[list]\nquit = ['q']\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_file_name(".default.toml.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    vault.json(&["keybinds", "get"]);
+    error(
+        vault.run(&["--json", "keybinds", "set", "list", "quit", "Ctrl+q"]),
+        5,
+        "busy",
+    );
+    lock.unlock().unwrap();
+    vault.json(&["keybinds", "set", "list", "quit", "Ctrl+q"]);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    error(
+        vault.run(&["--json", "keybinds", "set", "list", "quit", "q"]),
+        8,
+        "permission_denied",
+    );
 }
 
 #[cfg(unix)]

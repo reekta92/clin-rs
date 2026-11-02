@@ -49,6 +49,24 @@ Registry operations update `[core].vaults` and `[core.vault_names]` through coor
 
 Rename updates only the display name; an empty name clears it. Remove deletes registrations and their aliases while preserving every vault file. The configured default vault is protected from removal. Use storage configuration to choose another default first. List includes the current command's vault, the configured default, and registered vaults, with separate `current` and `configured_default` indicators. It needs no existing vault and creates no files. Pagination preserves current-first registry order.
 
+## Keybindings
+
+```sh
+clin keybinds get --json
+clin keybinds get list quit --json
+clin keybinds export --preset vim
+clin keybinds set list quit 'Ctrl+q'
+clin keybinds set list quit 'Ctrl+x Ctrl+q' --preset vim
+clin keybinds set list quit
+clin keybinds reset --yes --preset vim
+```
+
+Get returns effective bindings with their preset and file path; scope and action selectors narrow the result. Export writes effective TOML in normal output. `--preset` selects `default`, `helix`, `vim`, or `emacs` without changing the active preset in config. Missing override files use built-in bindings in memory. Queries require no vault and create no files.
+
+Set replaces one action's key combinations; omit combinations to disable it explicitly. Scope and action names use their TOML spellings. Invalid scopes, actions, and combinations fail before publication. Invalid existing combinations produce partial query results with warnings; mutations require a valid resulting preset. Reset requires `--yes` and replaces only the selected preset.
+
+CLI changes preserve comments, unrelated overrides, and file permissions. TUI saves, startup repair, and headless mutations share native preset locks. Startup default creation never replaces a concurrently created override. Legacy flat preset migration retains its original source; saved preset queries do not perform migration.
+
 ## Configuration
 
 ```sh
@@ -234,6 +252,8 @@ External editing is explicit. The editor command comes from `editor.external_com
 | `notes open TITLE` | `tui --open PATH` |
 | `config show` | `config path` |
 | `config reset` | `config reset --yes` |
+| `keybinds show` | `keybinds get --json` and read `data.path` |
+| `keybinds reset` | `keybinds reset --yes` |
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 

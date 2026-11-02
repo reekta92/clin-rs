@@ -453,11 +453,11 @@ const TEMPLATES_SUGGESTIONS: &[HelpSuggestion] = &[
 const ABOUT_SUGGESTIONS: &[HelpSuggestion] = &[
     tip(
         "Config edit shortcut",
-        "Type `` clin config edit `` in your terminal to open config.toml in your default editor.",
+        "Use `` clin config edit `` to edit a private config copy and validate it before publishing.",
     ),
     tip(
         "CLI quick capture",
-        "Run `` clin notes quick <text> `` to append a brief thought directly to your default inbox note.",
+        "Run `` clin notes create --title Thought --body <text> `` to save a new note without opening the TUI.",
     ),
     tip(
         "Dump keybinds configuration",

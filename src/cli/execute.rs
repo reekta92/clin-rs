@@ -1,4 +1,4 @@
-use super::{Cli, Command, KeybindsCmd, StorageCmd, TemplatesCmd};
+use super::{Cli, Command, StorageCmd, TemplatesCmd};
 use crate::config::ClinConfig;
 use crate::storage::Storage;
 use crate::{console, migration, run_tui_session};
@@ -69,6 +69,9 @@ fn execute(cli: Cli) -> Result<()> {
         return super::configuration::run(cli.config, action)?.write(cli.json);
     }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(Command::Keybinds { preset, action }) = cli.command {
+        return super::keybindings::run(&context, preset, action)?.write(cli.json);
+    }
     if let Some(Command::Vaults { action }) = cli.command {
         return super::vaults::run(&context, action)?.write(cli.json);
     }
@@ -109,7 +112,7 @@ fn execute(cli: Cli) -> Result<()> {
     }
     match cli.command {
         Some(Command::Storage { action }) => run_storage(action),
-        Some(Command::Keybinds { action }) => run_keybinds(action),
+        Some(Command::Keybinds { .. }) => unreachable!("keybindings dispatched above"),
         Some(Command::Templates { action }) => run_templates(action),
         Some(Command::Config { .. }) => unreachable!("config dispatched above"),
         Some(Command::Cache { .. } | Command::Vaults { .. } | Command::Maintenance { .. }) => {
@@ -137,13 +140,11 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("folders ")
                     || path.starts_with("notes ")
                     || path.starts_with("config ")
+                    || path.starts_with("keybinds ")
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")
                     || path.starts_with("vaults ")
-                    || matches!(
-                        path.as_str(),
-                        "storage show" | "templates list" | "keybinds show" | "keybinds export"
-                    );
+                    || matches!(path.as_str(), "storage show" | "templates list");
                 paths.push(serde_json::json!({"command": path, "json": json}));
             }
         }
@@ -357,27 +358,6 @@ fn run_storage(action: StorageCmd) -> Result<()> {
                 )
             );
 
-            Ok(())
-        }
-    }
-}
-
-fn run_keybinds(action: KeybindsCmd) -> Result<()> {
-    match action {
-        KeybindsCmd::Show | KeybindsCmd::Export => unreachable!("read command dispatched above"),
-        KeybindsCmd::Reset => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            let config = crate::config::ClinConfig::load().0.unwrap_or_default();
-            let preset = config.core.keybind_preset;
-            let keybinds = preset.base_keybinds();
-            storage.save_keybinds_for_preset(&keybinds, preset)?;
-            println!("{}", console::success("Keybinds reset to defaults"));
-            println!(
-                "{} {}",
-                console::dim("Keybinds file:"),
-                console::path(storage.keybinds_path_for_preset(preset))
-            );
             Ok(())
         }
     }

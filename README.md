@@ -483,9 +483,11 @@ clin storage reset                Reset to default storage path
 clin storage migrate              Migrate data from a previous location
 clin storage migrate --legacy-layout Convert the old notes/ + templates/ layout
 
-clin keybinds show                Print the active preset keybind-file path
+clin keybinds get [SCOPE] [ACTION] Inspect effective bindings and the preset file path
 clin keybinds export              Export keybinds as TOML
-clin keybinds reset               Reset keybinds to defaults
+clin keybinds set SCOPE ACTION [KEYS] Replace bindings; omit keys to unbind
+clin keybinds reset --yes         Reset only the selected preset to defaults
+clin keybinds ... --preset PRESET Select default/helix/vim/emacs without changing active config
 
 clin cache status                 Inspect current vault's scoped note-summary cache
 clin cache reset                  Delete only current vault's scoped note-summary cache

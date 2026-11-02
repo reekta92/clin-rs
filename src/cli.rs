@@ -6,6 +6,7 @@ pub use execute::entrypoint;
 mod discovery;
 mod folders;
 mod input;
+mod keybindings;
 mod management;
 mod notes;
 mod output;
@@ -105,6 +106,9 @@ pub enum Command {
     },
     /// Keybind management.
     Keybinds {
+        /// Inspect or change this preset without changing the active preset.
+        #[arg(long, global = true)]
+        preset: Option<crate::config::KeybindPreset>,
         #[command(subcommand)]
         action: KeybindsCmd,
     },
@@ -354,11 +358,24 @@ pub enum StorageCmd {
 #[derive(Subcommand, Debug)]
 pub enum KeybindsCmd {
     /// Show current keybindings.
-    Show,
+    Get {
+        scope: Option<String>,
+        #[arg(requires = "scope")]
+        action: Option<String>,
+    },
     /// Export keybinds as TOML.
     Export,
     /// Reset keybinds to defaults.
-    Reset,
+    Reset {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Replace the bindings for one action; omit keys to unbind it explicitly.
+    Set {
+        scope: String,
+        action: String,
+        keys: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

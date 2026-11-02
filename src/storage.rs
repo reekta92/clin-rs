@@ -337,23 +337,34 @@ impl Storage {
         // Migration from legacy flat paths
         let legacy_per_preset = self.config_dir.join(format!("keybinds_{preset}.toml"));
         let legacy_generic = self.config_dir.join("keybinds.toml");
-
-        if !per_preset.exists() && legacy_per_preset.exists() {
-            // Create keybinds directory and migrate
-            if let Some(parent) = per_preset.parent() {
-                let _ = fs::create_dir_all(parent);
+        if !per_preset.exists() {
+            let legacy = [&legacy_per_preset, &legacy_generic]
+                .into_iter()
+                .find(|path| path.exists());
+            if let Some(legacy) = legacy {
+                // Create keybinds directory and migrate
+                let result = (|| -> Result<()> {
+                    let locked = crate::config::document::ConfigFile::lock(&per_preset, true)?;
+                    if crate::config::document::read_source(&locked.path)?.is_none() {
+                        crate::fsutil::atomic_copy(legacy, &locked.path, false)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    warnings.push(format!(
+                        "Keybind migration failed; source retained: {error:#}"
+                    ));
+                }
             }
-            let _ = std::fs::rename(&legacy_per_preset, &per_preset);
         }
-        if per_preset.exists() && legacy_generic.exists() {
-            // Generic legacy file is now superseded by per-preset — remove it
-            let _ = std::fs::remove_file(&legacy_generic);
-        }
+        // Generic legacy file is now superseded by per-preset — remove it
+        // only through an explicit maintenance action; startup retains its source.
 
         if !per_preset.exists() {
             let defaults = preset.base_keybinds();
-            match self.save_keybinds_for_preset(&defaults, preset) {
-                Ok(()) => return (defaults, warnings),
+            match defaults.initialize(&per_preset) {
+                Ok(true) => return (defaults, warnings),
+                Ok(false) => {}
                 Err(error) => {
                     warnings.push(format!(
                         "Failed to create keybind preset {}: {error}. Falling back to '{preset}' preset.",

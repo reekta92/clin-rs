@@ -767,31 +767,31 @@ fn about_help_text(
         tab,
     ));
     rows.push(about_cli_row(
-        "clin notes new [OPTIONS] [TITLE]",
-        "Create note; --body/--no-tui skips TUI",
+        "clin notes create [PATH]",
+        "Create and exit; explicit --body/--input/--stdin",
         theme,
         tab,
     ));
     rows.push(about_cli_row(
-        "clin notes open <TITLE>",
+        "clin tui --open <PATH>",
         "Open existing note",
         theme,
         tab,
     ));
     rows.push(about_cli_row(
-        "clin notes cat <TITLE>",
+        "clin notes get <PATH> --raw",
         "Print note body to stdout",
         theme,
         tab,
     ));
     rows.push(about_cli_row(
-        "clin notes quick <text> [TITLE]",
-        "Quick note without TUI",
+        "clin notes append <PATH> --body <TEXT>",
+        "Append body content and exit",
         theme,
         tab,
     ));
     rows.push(about_cli_row(
-        "clin notes search <query>",
+        "clin search <QUERY>",
         "Search notes",
         theme,
         tab,
@@ -823,7 +823,7 @@ fn about_help_text(
     ));
     rows.push(help_empty_row(tab));
     rows.push(about_cli_row(
-        "clin keybinds show",
+        "clin keybinds get [SCOPE] [ACTION]",
         "Show current keybindings",
         theme,
         tab,
@@ -835,7 +835,7 @@ fn about_help_text(
         tab,
     ));
     rows.push(about_cli_row(
-        "clin keybinds reset",
+        "clin keybinds reset --yes",
         "Reset keybinds to defaults",
         theme,
         tab,
@@ -855,19 +855,19 @@ fn about_help_text(
     ));
     rows.push(help_empty_row(tab));
     rows.push(about_cli_row(
-        "clin config show",
+        "clin config path",
         "Print config file path",
         theme,
         tab,
     ));
     rows.push(about_cli_row(
         "clin config edit",
-        "Open config in $VISUAL or $EDITOR",
+        "Edit and validate a private config copy",
         theme,
         tab,
     ));
     rows.push(about_cli_row(
-        "clin config reset",
+        "clin config reset --yes",
         "Reset config to defaults",
         theme,
         tab,
@@ -1720,7 +1720,7 @@ mod tests {
                 .to_string(),
             storage.templates_dir.display().to_string(),
             "clin --help".to_owned(),
-            "clin config show".to_owned(),
+            "clin config path".to_owned(),
         ] {
             assert!(
                 search_texts

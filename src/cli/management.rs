@@ -1,6 +1,6 @@
 use super::context::CommandContext;
 use super::output::Output;
-use super::{CacheCmd, Command, KeybindsCmd, MaintenanceCmd, StorageCmd, TemplatesCmd};
+use super::{CacheCmd, Command, MaintenanceCmd, StorageCmd, TemplatesCmd};
 use crate::operation::{ErrorCode, OperationError};
 use anyhow::Result;
 use serde_json::json;
@@ -15,60 +15,6 @@ pub(crate) fn run(context: &CommandContext, command: &Command) -> Result<Option<
             json!({"path": context.vault}),
             format!("{}\n", context.vault.display()),
         )?,
-        Command::Keybinds {
-            action: KeybindsCmd::Show | KeybindsCmd::Export,
-        } => {
-            let preset = context.config.core.keybind_preset;
-            let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
-            let path = paths
-                .config_dir()
-                .join("keybinds")
-                .join(format!("{preset}.toml"));
-            match fs::metadata(&path) {
-                Ok(metadata) if !metadata.is_file() => {
-                    return Err(OperationError::new(
-                        ErrorCode::InvalidInput,
-                        "Keybindings path must be a regular file.",
-                    )
-                    .into());
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-            let mut warnings = Vec::new();
-            let keybinds = crate::keybinds::Keybinds::load_layered(
-                &path,
-                preset.base_keybinds(),
-                &mut warnings,
-            )
-            .map_err(|error| {
-                if error.downcast_ref::<std::io::Error>().is_some() {
-                    error
-                } else {
-                    OperationError::new(
-                        ErrorCode::InvalidInput,
-                        format!("Invalid keybindings: {error:#}"),
-                    )
-                    .into()
-                }
-            })?;
-            let bindings = keybinds.to_toml();
-            let text = if matches!(
-                command,
-                Command::Keybinds {
-                    action: KeybindsCmd::Export
-                }
-            ) {
-                toml::to_string_pretty(&bindings)?
-            } else {
-                format!("{}\n", path.display())
-            };
-            let mut output = Output::new(json!({"path": path, "bindings": bindings}), text)?;
-            output.warnings = warnings;
-            output
-        }
         Command::Templates {
             action: TemplatesCmd::List { page },
         } => {

@@ -12,6 +12,8 @@ These presets apply to all navigation surfaces throughout the application (such 
 
 Set the preset under `[core]` in the active configuration file; `clin config path` prints its path. Keybind files are stored at `<config-dir>/keybinds/<preset>.toml`.
 
+Use `clin keybinds get/export/set/reset` for automation; `--preset default|helix|vim|emacs` selects a file without changing the active preset. `keybinds set SCOPE ACTION` with no key combinations writes an explicit empty override and disables that action. Reset requires `--yes`. See [CLI keybindings](CLI.md#keybindings).
+
 ```toml
 [core]
 # Choose from: "default", "helix", "vim", "emacs"
