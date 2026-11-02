@@ -473,6 +473,7 @@ clin outline <PATH>              Inspect Markdown structure and body line number
 clin folders list/create/rename/move/copy/trash Manage exact public folder paths
 
 clin vaults init                  Create the selected vault directory explicitly
+clin vaults list/add/remove/rename Manage registry entries and display names; preserve vault files
 clin maintenance inspect          Inspect pending recovery records without changes
 clin maintenance recover --yes    Recover supported records; retain conflicts
 

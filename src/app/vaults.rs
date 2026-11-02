@@ -1,31 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::app::App;
+
+pub use crate::config::vaults::{VaultRow, same_vault};
 
 /// F4 overlay: quick vault switcher rows. `vaults` holds expanded, deduped
 /// paths with the ACTIVE vault first; `selected` ranges over `0..=vaults.len()`
 /// where index `vaults.len()` is the `+ Add new vault…` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VaultRow {
-    pub raw_path: String,
-    pub path: PathBuf,
-}
-
 pub struct VaultSwitcher {
     pub vaults: Vec<VaultRow>,
     pub selected: usize,
-}
-
-/// Identity comparison via canonicalized vault identity, falling back to raw
-/// equality when canonicalization fails (missing ancestors, non-UTF-8).
-pub(crate) fn same_vault(a: &Path, b: &Path) -> bool {
-    match (
-        crate::local_state::vault_identity_path(a),
-        crate::local_state::vault_identity_path(b),
-    ) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
 }
 
 impl App {
@@ -48,24 +32,7 @@ impl App {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| active.to_string_lossy().into_owned());
 
-        let mut vaults = vec![VaultRow {
-            raw_path: active_raw,
-            path: active,
-        }];
-        for (v, raw) in self.config.expanded_vaults().into_iter().zip(
-            self.config
-                .core
-                .vaults
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned()),
-        ) {
-            if !vaults.iter().any(|r| same_vault(&r.path, &v)) {
-                vaults.push(VaultRow {
-                    raw_path: raw,
-                    path: v,
-                });
-            }
-        }
+        let vaults = self.config.vault_rows(active, active_raw);
         self.present_vault_switcher(VaultSwitcher {
             vaults,
             selected: 0,
@@ -168,7 +135,7 @@ impl App {
             && !self.config.core.vaults.iter().any(|v| same_vault(v, &path))
         {
             let mut config = self.config.clone();
-            config.core.vaults.push(path.clone());
+            config.register_vault(path.clone())?;
             config.save()?;
             self.config = config;
         }
@@ -185,11 +152,12 @@ impl App {
         let target = crate::config::path::expand_path(path);
         if !crate::config::has_storage_path_override() {
             let mut config = self.config.clone();
-            let before = config.core.vaults.len();
-            config.core.vaults.retain(|v| !same_vault(v, &target));
-            if config.core.vaults.len() != before
-                && let Err(error) = config.save()
-            {
+            if let Err(error) = config.unregister_vault(&target).and_then(|changed| {
+                if changed {
+                    config.save()?;
+                }
+                Ok(())
+            }) {
                 self.set_temporary_status(&format!("Failed to save config: {error}"));
                 return;
             }
@@ -221,15 +189,7 @@ impl App {
         name: &str,
     ) -> anyhow::Result<()> {
         let mut config = self.config.clone();
-        let name = name.trim();
-        if name.is_empty() {
-            config.core.vault_names.remove(raw_path_key);
-        } else {
-            config
-                .core
-                .vault_names
-                .insert(raw_path_key.to_owned(), name.to_owned());
-        }
+        config.set_vault_alias(raw_path_key, name);
         if !crate::config::has_storage_path_override() {
             config.save()?;
         }

@@ -9,6 +9,7 @@ mod input;
 mod management;
 mod notes;
 mod output;
+mod vaults;
 pub use input::ContentInput;
 
 use std::path::PathBuf;
@@ -406,6 +407,17 @@ pub enum CacheCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum VaultsCmd {
+    /// List the selected vault followed by registered vaults without changing the filesystem.
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Register an absolute path without creating or selecting its directory.
+    Add { path: PathBuf },
+    /// Remove a registration and its aliases; preserve vault files.
+    Remove { path: PathBuf },
+    /// Set a display name for a registered vault; an empty name clears the alias.
+    Rename { path: PathBuf, name: String },
     /// Create the selected vault directory without migrating or recovering existing data.
     Init,
 }

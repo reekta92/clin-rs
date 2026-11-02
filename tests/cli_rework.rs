@@ -387,6 +387,126 @@ fn vault_initialization_is_explicit_and_idempotent() {
 }
 
 #[test]
+fn vault_registry_commands_preserve_paths_files_and_literal_references() {
+    let vault = Vault::new();
+    let registered = vault.directory.path().join("tmp/registered");
+    let path = registered.to_str().unwrap();
+    assert_eq!(
+        vault.json(&["vaults", "add", "$TMPDIR/registered"])["changed"],
+        true
+    );
+    assert!(!registered.exists());
+    assert_eq!(vault.json(&["vaults", "add", path])["changed"], false);
+    assert_eq!(
+        vault.json(&["vaults", "rename", path, "Team Notes"])["changed"],
+        true
+    );
+    assert!(!registered.exists());
+    assert_eq!(
+        vault.json(&["vaults", "rename", path, "Team Notes"])["changed"],
+        false
+    );
+    let before = snapshot(vault.directory.path());
+    let rows = vault.json(&["vaults", "list"]);
+    let row = rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"] == path)
+        .unwrap();
+    assert_eq!(row["raw_path"], "$TMPDIR/registered");
+    assert_eq!(row["name"], "Team Notes");
+    assert_eq!(rows["items"][0]["current"], true);
+    assert!(
+        rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["configured_default"] == true)
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    fs::create_dir(&registered).unwrap();
+    fs::write(registered.join("keep.md"), "retain vault contents").unwrap();
+    assert_eq!(vault.json(&["vaults", "remove", path])["changed"], true);
+    assert_eq!(
+        fs::read(registered.join("keep.md")).unwrap(),
+        b"retain vault contents"
+    );
+    assert_eq!(vault.json(&["vaults", "remove", path])["changed"], false);
+    let config = vault.json(&["config", "get"]);
+    assert_eq!(config["value"]["core"]["vaults"], serde_json::json!([]));
+    assert!(
+        config["value"]["core"]["vault_names"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    error(
+        vault.run(&["--json", "vaults", "rename", path, "unregistered"]),
+        3,
+        "not_found",
+    );
+    error(
+        vault.run(&["--json", "vaults", "add", "relative/path"]),
+        2,
+        "invalid_input",
+    );
+}
+
+#[test]
+fn configured_default_vault_cannot_be_removed_and_registry_reads_need_no_existing_vault() {
+    let vault = Vault::new();
+    let path = vault.root.to_str().unwrap();
+    vault.json(&[
+        "config",
+        "set",
+        "core.storage_path",
+        "--value",
+        &serde_json::to_string(path).unwrap(),
+    ]);
+    vault.json(&["vaults", "add", path]);
+    let before = fs::read(&vault.config).unwrap();
+    error(
+        vault.run(&["--json", "vaults", "remove", path]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&vault.config).unwrap(), before);
+    fs::remove_dir(&vault.root).unwrap();
+    let before = snapshot(vault.directory.path());
+    let rows = vault.json(&["vaults", "list", "--limit", "1"]);
+    assert_eq!(rows["items"][0]["configured_default"], true);
+    assert_eq!(rows["items"][0]["current"], true);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn vault_registry_deduplicates_symlink_aliases() {
+    let vault = Vault::new();
+    let directory = vault.directory.path().join("registered");
+    let alias = vault.directory.path().join("alias");
+    fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(&directory, &alias).unwrap();
+    vault.json(&["vaults", "add", directory.to_str().unwrap()]);
+    assert_eq!(
+        vault.json(&["vaults", "add", alias.to_str().unwrap()])["changed"],
+        false
+    );
+    vault.json(&["vaults", "rename", alias.to_str().unwrap(), "Named"]);
+    let config = vault.json(&["config", "get", "core.vault_names"]);
+    assert_eq!(config["value"][directory.to_str().unwrap()], "Named");
+    vault.json(&["vaults", "remove", alias.to_str().unwrap()]);
+    assert!(directory.is_dir());
+    assert!(
+        fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
 fn invalid_templates_are_reported_instead_of_hidden() {
     let vault = Vault::new();
     fs::create_dir_all(vault.root.join(".clin/templates")).unwrap();

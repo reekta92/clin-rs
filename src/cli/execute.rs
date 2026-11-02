@@ -69,6 +69,9 @@ fn execute(cli: Cli) -> Result<()> {
         return super::configuration::run(cli.config, action)?.write(cli.json);
     }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
+    if let Some(Command::Vaults { action }) = cli.command {
+        return super::vaults::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Folders { action }) = cli.command {
         return super::folders::run(&context, action)?.write(cli.json);
     }

@@ -15,6 +15,7 @@ pub mod path;
 mod retired;
 pub mod structs;
 pub mod types;
+pub mod vaults;
 
 pub use {custom_themes::*, merge::*, path::*, structs::*, types::*};
 
@@ -653,7 +654,11 @@ impl ClinConfig {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        let locked = document::ConfigFile::lock(&Self::config_path()?, true)?;
+        self.save_at(&Self::config_path()?, true)
+    }
+
+    pub(crate) fn save_at(&mut self, path: &Path, wait: bool) -> Result<()> {
+        let locked = document::ConfigFile::lock(path, wait)?;
         let config_path = &locked.path;
         let current = document::read_source(config_path)?;
         let baseline = if let Some((path, source)) = &self.saved_source {

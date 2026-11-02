@@ -1,6 +1,6 @@
 use super::context::CommandContext;
 use super::output::Output;
-use super::{CacheCmd, Command, KeybindsCmd, MaintenanceCmd, StorageCmd, TemplatesCmd, VaultsCmd};
+use super::{CacheCmd, Command, KeybindsCmd, MaintenanceCmd, StorageCmd, TemplatesCmd};
 use crate::operation::{ErrorCode, OperationError};
 use anyhow::Result;
 use serde_json::json;
@@ -137,17 +137,6 @@ pub(crate) fn run(context: &CommandContext, command: &Command) -> Result<Option<
                     )?
                 }
             }
-        }
-        Command::Vaults {
-            action: VaultsCmd::Init,
-        } => {
-            let existed = context.vault.try_exists()?;
-            fs::create_dir_all(&context.vault)?;
-            let storage = context.storage()?;
-            Output::new(
-                json!({"path": storage.data_dir, "changed": !existed}),
-                format!("{}\n", storage.data_dir.display()),
-            )?
         }
         Command::Maintenance { action } => {
             let storage = context.storage()?;

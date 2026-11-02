@@ -35,6 +35,20 @@ clin cache reset --json
 
 `storage show` reports the selected vault path. `config path` reports the config path even if the file is missing or malformed. Keybinding queries validate existing overrides without creating default files. `cache status` and `cache reset` address only the selected vault's scoped summary cache; reset preserves legacy caches and other vaults' caches.
 
+## Vault registry
+
+```sh
+clin vaults list --json
+clin vaults add /path/to/vault
+clin vaults rename /path/to/vault 'Work notes'
+clin vaults rename /path/to/vault ''
+clin vaults remove /path/to/vault
+```
+
+Registry operations update `[core].vaults` and `[core.vault_names]` through coordinated configuration saves. Add accepts a path that expands to an absolute directory path, preserves literal `~`/`$VAR` references, and permits a directory that has not been created yet. It never initializes or selects the vault. Existing aliases, including symlinks, are deduplicated through the same identity rules as the TUI switcher.
+
+Rename updates only the display name; an empty name clears it. Remove deletes registrations and their aliases while preserving every vault file. The configured default vault is protected from removal. Use storage configuration to choose another default first. List includes the current command's vault, the configured default, and registered vaults, with separate `current` and `configured_default` indicators. It needs no existing vault and creates no files. Pagination preserves current-first registry order.
+
 ## Configuration
 
 ```sh
