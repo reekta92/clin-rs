@@ -18,6 +18,8 @@ Attachment imports share `Storage`'s native document writer and permission-prese
 
 Import conversion remains owned by `actions::import`, shared by the TUI worker and headless file/URL/clipboard commands. Native formats reuse the text, CSV, and JSON readers; other formats use the bounded converter runner. CLI orchestration preflights its exact destination, releases the writer lease during conversion, and delegates publication to the ordinary note handlers with the opened storage and captured append revision. SIGINT sets the conversion cancellation flag; the runner reaps converter processes. Shared HTTP failures expose typed cancellation, timeout, and size-limit causes.
 
+Headless Bases commands reuse `BaseDocument`, public metadata, `Query`, and the existing export formatter directly. Native and CLI authoring share lossless mutations and configuration validation. CLI property batches supply explicit paths and revisions to `bases::edits::prepare` and `commit_saved`; the saved-data writer adds recovery gating. Native Bases transactions, undo/redo, and group assignments now hold the document write lock across the complete journaled batch and any rollback. Shared publication avoids recursive lock acquisition and reports retained recovery records or successful rollback explicitly.
+
 ---
 
 ## View State Machine

@@ -142,6 +142,9 @@ pub struct SavedDataWriter<'a> {
 }
 
 impl SavedDataWriter<'_> {
+    pub(crate) fn storage(&self) -> &Storage {
+        self.storage
+    }
     pub fn import_attachment(&self, source: &Path, folder: &str) -> Result<String> {
         self.storage.import_attachment_locked(source, folder)
     }
@@ -345,7 +348,8 @@ impl Storage {
         self.save_document_locked(baseline, source)
     }
 
-    fn save_document_locked(
+    /// Caller holds the native document writer through publication and any rollback.
+    pub(crate) fn save_document_locked(
         &self,
         baseline: &DocumentSnapshot,
         source: &str,

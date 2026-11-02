@@ -1,5 +1,6 @@
 //! Guarded property transactions and bounded session undo. No note serialization or decryption.
 
+use crate::operation::{ErrorCode, OperationError};
 use crate::{
     frontmatter::properties::{PropertyDocument, edit_properties, parse_mapping},
     storage::{
@@ -114,7 +115,10 @@ pub fn prepare(
     let mut bytes = 0usize;
     for id in ids {
         if cancelled.load(Ordering::Relaxed) {
-            bail!("property edit cancelled");
+            bail!(OperationError::new(
+                ErrorCode::Interrupted,
+                "property edit cancelled"
+            ));
         }
         let file = metadata
             .file(id)
@@ -146,20 +150,45 @@ pub fn commit(
     changes: &[(String, Option<Value>)],
     cancelled: &AtomicBool,
 ) -> Result<Transaction> {
+    apply(
+        storage,
+        property_plans(storage, snapshots, changes)?,
+        cancelled,
+    )
+}
+
+pub(crate) fn commit_saved(
+    writer: &crate::storage::documents::SavedDataWriter<'_>,
+    snapshots: Vec<DocumentSnapshot>,
+    changes: &[(String, Option<Value>)],
+    cancelled: &AtomicBool,
+) -> Result<Transaction> {
+    let storage = writer.storage();
+    apply_locked(
+        storage,
+        property_plans(storage, snapshots, changes)?,
+        cancelled,
+    )
+}
+
+fn property_plans(
+    storage: &Storage,
+    snapshots: Vec<DocumentSnapshot>,
+    changes: &[(String, Option<Value>)],
+) -> Result<Vec<(DocumentSnapshot, String)>> {
     let types = storage.load_property_types()?;
     for (key, value) in changes {
         if let Some(value) = value {
             types.validate(key, value)?;
         }
     }
-    let plans = snapshots
+    snapshots
         .into_iter()
         .map(|snapshot| {
             let source = edit_properties(snapshot.source(), changes)?;
             Ok((snapshot, source))
         })
-        .collect::<Result<Vec<_>>>()?;
-    apply(storage, plans, cancelled)
+        .collect()
 }
 
 pub(super) fn retarget_group_links(
@@ -282,6 +311,15 @@ fn apply(
     plans: Vec<(DocumentSnapshot, String)>,
     cancelled: &AtomicBool,
 ) -> Result<Transaction> {
+    let _guard = storage.write_guard()?;
+    apply_locked(storage, plans, cancelled)
+}
+
+fn apply_locked(
+    storage: &Storage,
+    plans: Vec<(DocumentSnapshot, String)>,
+    cancelled: &AtomicBool,
+) -> Result<Transaction> {
     let bytes: usize = plans
         .iter()
         .map(|(baseline, source)| baseline.source().len() + source.len())
@@ -292,20 +330,29 @@ fn apply(
     // Preflight every target. Each actual write rechecks baseline and uses permission-preserving atomic replacement.
     for (baseline, _) in &plans {
         if storage.load_document(baseline.id())?.source() != baseline.source() {
-            bail!(
-                "{}: document changed on disk; reload before saving",
-                baseline.id()
-            );
+            bail!(OperationError::new(
+                ErrorCode::StaleRevision,
+                format!(
+                    "{}: document changed on disk; reload before saving",
+                    baseline.id()
+                )
+            ));
         }
         if std::fs::metadata(storage.document_path(baseline.id())?)?
             .permissions()
             .readonly()
         {
-            bail!("{}: document is read-only", baseline.id());
+            bail!(OperationError::new(
+                ErrorCode::PermissionDenied,
+                format!("{}: document is read-only", baseline.id())
+            ));
         }
     }
     if cancelled.load(Ordering::Relaxed) {
-        bail!("property edit cancelled");
+        bail!(OperationError::new(
+            ErrorCode::Interrupted,
+            "property edit cancelled"
+        ));
     }
     let journal = storage.begin_document_transaction(&plans)?;
     let mut transaction = Transaction {
@@ -314,9 +361,9 @@ fn apply(
     };
     for (before, source) in plans {
         let result = if cancelled.load(Ordering::Relaxed) {
-            Err(anyhow::anyhow!("property edit cancelled"))
+            Err(OperationError::new(ErrorCode::Interrupted, "property edit cancelled").into())
         } else {
-            storage.save_document(&before, &source)
+            storage.save_document_locked(&before, &source)
         };
         match result {
             Ok(after) => {
@@ -341,7 +388,7 @@ fn apply(
             storage,
             transaction,
             journal,
-            anyhow::anyhow!("property edit cancelled"),
+            OperationError::new(ErrorCode::Interrupted, "property edit cancelled").into(),
             false,
         );
     }
@@ -371,23 +418,124 @@ fn abort(
 ) -> Result<Transaction> {
     let mut failures = Vec::new();
     for change in transaction.changes.iter().rev() {
-        if let Err(rollback) = storage.save_document(&change.after, change.before.source()) {
+        if let Err(rollback) = storage.save_document_locked(&change.after, change.before.source()) {
             failures.push(format!("{}: {rollback:#}", change.before.id()));
         }
     }
-    if retain || !failures.is_empty() {
-        bail!(
-            "{error:#}; private plaintext recovery record retained; inspect affected files: {}",
-            failures.join("; ")
+    let cleanup = if retain || !failures.is_empty() {
+        Ok(())
+    } else {
+        storage.abort_document_transaction(journal)
+    };
+    if retain || !failures.is_empty() || cleanup.is_err() {
+        let mut failure = OperationError::new(
+            ErrorCode::PartialCompletion,
+            format!(
+                "{error:#}; private plaintext recovery record retained; inspect affected files: {}",
+                failures.join("; ")
+            ),
         );
+        failure.details = serde_json::json!({"published": !failures.is_empty(),
+            "recovery_required": true, "rollback_failures": failures,
+            "cleanup_failure": cleanup.err().map(|error| format!("{error:#}")),
+            "paths": transaction.changes.iter().map(|change| change.after.id()).collect::<Vec<_>>()});
+        return Err(anyhow::Error::new(failure).context(error));
     }
-    storage.abort_document_transaction(journal)?;
+    if crate::operation::error_code(&error) == ErrorCode::PartialCompletion {
+        let mut failure = OperationError::new(
+            ErrorCode::PartialCompletion,
+            "Property transaction aborted; completed writes rolled back",
+        );
+        failure.details = serde_json::json!({"published": false, "rolled_back": true});
+        return Err(anyhow::Error::new(failure).context(error));
+    }
     Err(error.context("property transaction aborted; completed writes rolled back"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_reports_publication_truthfully_and_preserves_external_conflicts() -> Result<()> {
+        for conflict in [false, true] {
+            let (vault, storage) = super::super::tests::vault();
+            std::fs::write(vault.path().join("a.md"), "original")?;
+            let before = storage.load_document("a.md")?;
+            let _guard = storage.write_guard()?;
+            let journal =
+                storage.begin_document_transaction(&[(before.clone(), "updated".into())])?;
+            let after = storage.save_document_locked(&before, "updated")?;
+            if conflict {
+                std::fs::write(vault.path().join("a.md"), "external")?;
+            }
+            let mut error =
+                OperationError::new(ErrorCode::PartialCompletion, "directory sync failed");
+            error.details = serde_json::json!({"published": true});
+            let error = abort(
+                &storage,
+                Transaction {
+                    changes: vec![Change { before, after }],
+                    moves: Vec::new(),
+                },
+                journal,
+                error.into(),
+                false,
+            )
+            .unwrap_err();
+            let failure = error.downcast_ref::<OperationError>().unwrap();
+            assert_eq!(failure.code, ErrorCode::PartialCompletion);
+            assert_eq!(failure.details["published"], conflict);
+            assert_eq!(storage.pending_document_recovery()?, conflict);
+            assert_eq!(
+                storage.load_document("a.md")?.source(),
+                if conflict { "external" } else { "original" }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_bulk_edits_share_one_writer_and_preflight_all_targets() -> Result<()> {
+        let (vault, storage) = super::super::tests::vault();
+        for path in ["a.md", "b.md"] {
+            std::fs::write(vault.path().join(path), "---\nscore: 1\n---\nBody")?;
+        }
+        let cancelled = AtomicBool::new(false);
+        let metadata = storage.load_vault_metadata(&cancelled)?;
+        let snapshots = prepare(
+            &storage,
+            &metadata,
+            &["a.md".into(), "b.md".into()],
+            &cancelled,
+        )?;
+        let writer = storage.saved_data_writer()?;
+        let error = commit(&storage, snapshots.clone(), &[], &cancelled).unwrap_err();
+        assert_eq!(crate::operation::error_code(&error), ErrorCode::Busy);
+        let transaction = commit_saved(
+            &writer,
+            snapshots.clone(),
+            &[("score".into(), Some(Value::Number(2.into())))],
+            &cancelled,
+        )?;
+        assert_eq!(transaction.changes.len(), 2);
+        assert!(!storage.pending_document_recovery()?);
+        let error = commit_saved(
+            &writer,
+            snapshots,
+            &[("score".into(), Some(Value::Number(3.into())))],
+            &cancelled,
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::operation::error_code(&error),
+            ErrorCode::StaleRevision
+        );
+        for path in ["a.md", "b.md"] {
+            assert!(storage.load_document(path)?.source().contains("score: 2"));
+        }
+        Ok(())
+    }
     #[test]
     fn typed_bulk_edits_undo_redo_preserve_bodies_and_reject_stale_or_private_targets() {
         let (vault, storage) = super::super::tests::vault();

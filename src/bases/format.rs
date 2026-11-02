@@ -308,7 +308,22 @@ impl BaseDocument {
         } else {
             mapping.remove(key);
         }
-        Self::parse(&preserve_line_endings(&self.source, &yaml.to_string()))
+        let updated = Self::parse(&preserve_line_endings(&self.source, &yaml.to_string()))?;
+        let name = &updated.config.views[index].name;
+        if self.config.views[index].name != *name
+            && updated
+                .config
+                .views
+                .iter()
+                .enumerate()
+                .any(|(other, view)| other != index && view.name == *name)
+        {
+            bail!(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::AmbiguousTarget,
+                "view name already exists",
+            ));
+        }
+        Ok(updated)
     }
 
     pub fn set_formula(&self, name: &str, expression: Option<&str>) -> Result<Self> {
@@ -343,7 +358,10 @@ impl BaseDocument {
             bail!("plugin views cannot be created in clin");
         }
         if self.config.views.iter().any(|view| view.name == name) {
-            bail!("view name already exists");
+            bail!(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::AmbiguousTarget,
+                "view name already exists",
+            ));
         }
         let yaml = yaml_edit::YamlFile::from_str(&self.source)?;
         let root = yaml.document().context("missing base document")?;

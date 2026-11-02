@@ -1,6 +1,6 @@
 //! Terminal-native Obsidian Bases documents, queries, and interactions.
 
-mod authoring;
+pub(crate) mod authoring;
 mod dates;
 pub mod edits;
 pub(crate) mod embedding;

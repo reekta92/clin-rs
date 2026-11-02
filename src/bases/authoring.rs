@@ -282,16 +282,25 @@ pub fn configure(
             bail!("not a configuration field")
         }
     };
+    validate_edit(original, &document, edited_view)?;
+    Ok(document)
+}
+
+pub(crate) fn validate_edit(
+    original: &BaseDocument,
+    document: &BaseDocument,
+    edited_view: usize,
+) -> Result<()> {
     for (index, view) in document.config.views.iter().enumerate() {
         if view.layout.supported()
             && (index == edited_view
                 || index >= original.config.views.len()
                 || super::query::Query::compile(original, index).is_ok())
         {
-            super::query::Query::compile(&document, index)?;
+            super::query::Query::compile(document, index)?;
         }
     }
-    Ok(document)
+    Ok(())
 }
 
 impl BasesState {

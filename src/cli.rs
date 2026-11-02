@@ -359,6 +359,110 @@ pub enum BasesCmd {
         #[arg(long)]
         overwrite: bool,
     },
+    Views {
+        #[command(subcommand)]
+        action: BasesViewsCmd,
+    },
+    Formulas {
+        #[command(subcommand)]
+        action: BasesFormulasCmd,
+    },
+    Fields {
+        #[command(subcommand)]
+        action: BasesFieldsCmd,
+    },
+    Properties {
+        #[command(subcommand)]
+        action: BasesPropertiesCmd,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct BaseMutation {
+    pub path: String,
+    #[arg(long)]
+    pub if_match: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BasesViewsCmd {
+    List {
+        path: String,
+    },
+    Add {
+        #[command(flatten)]
+        target: BaseMutation,
+        name: String,
+        #[arg(long, value_parser = ["table", "list", "cards", "kanban"])]
+        layout: String,
+    },
+    Set {
+        #[command(flatten)]
+        target: BaseMutation,
+        view: String,
+        key: String,
+        /// JSON value for the saved view field.
+        #[arg(long)]
+        value: String,
+    },
+    Unset {
+        #[command(flatten)]
+        target: BaseMutation,
+        view: String,
+        key: String,
+    },
+    Remove {
+        #[command(flatten)]
+        target: BaseMutation,
+        view: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BasesFormulasCmd {
+    List {
+        path: String,
+    },
+    Set {
+        #[command(flatten)]
+        target: BaseMutation,
+        name: String,
+        expression: String,
+    },
+    Remove {
+        #[command(flatten)]
+        target: BaseMutation,
+        name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BasesFieldsCmd {
+    Set {
+        #[command(flatten)]
+        target: BaseMutation,
+        #[arg(value_parser = ["filters", "properties", "summaries"])]
+        key: String,
+        #[arg(long)]
+        value: String,
+    },
+    Unset {
+        #[command(flatten)]
+        target: BaseMutation,
+        #[arg(value_parser = ["filters", "properties", "summaries"])]
+        key: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BasesPropertiesCmd {
+    /// Atomically apply JSON set/remove operations to explicit paths and revisions.
+    Apply {
+        #[command(flatten)]
+        content: ContentInput,
+    },
 }
 
 #[derive(Args, Debug)]

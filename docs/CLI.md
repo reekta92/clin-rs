@@ -206,6 +206,40 @@ JSON results include the Base revision, resolved view, columns, paginated `items
 
 Exports include every row selected by the saved view, without CLI pagination, and retain the existing 16 MiB export bound and CSV spreadsheet-formula protection. An explicit filesystem output and existing parent directory are required. Existing destinations fail unless `--overwrite` is supplied. Publication is atomic and preserves existing file permissions on replacement; a failure after publication retains the committed output details. Markdown escapes raw HTML and cell separators. Exports do not execute rendered content.
 
+```sh
+clin bases views list inventory.base --json
+clin bases views add inventory.base Cards --layout cards --if-match REVISION
+clin bases views set inventory.base Cards order --value '["file.name", "formula.total"]'
+clin bases views unset inventory.base Cards groupBy
+clin bases views remove inventory.base Cards --yes
+clin bases formulas list inventory.base --json
+clin bases formulas set inventory.base total 'note.price * note.amount'
+clin bases formulas remove inventory.base total
+clin bases fields set inventory.base filters --value '"file.ext == \"md\""'
+clin bases fields unset inventory.base filters
+```
+
+View, formula, and field setters use the same lossless YAML methods as native authoring. They retain unrelated comments and extension fields, validate edited views and previously valid views before saving, and preserve unrelated invalid views with warnings. Optional `--if-match` rejects a stale Base revision. View names must resolve exactly and uniquely. Adding supports Table, List, Cards, and Kanban; removing requires `--yes` and cannot remove the last view. `views set` accepts a JSON field value, while `unset` removes the field. `fields` manages the global `filters`, `properties` (display labels/settings), and `summaries` fields. Formula expressions are compiled before publication; formulas retain evaluator restrictions.
+
+Bulk note properties use explicit Markdown paths and complete-source revisions:
+
+```sh
+clin bases properties apply --input property-edits.json --json
+```
+
+```json
+{
+  "targets": [
+    {"path": "a.md", "revision": "sha256:..."},
+    {"path": "b.md", "revision": "sha256:..."}
+  ],
+  "set": {"score": 3, "reviewed": true},
+  "remove": ["obsolete"]
+}
+```
+
+Supply between one and 1,000 unique targets, with at least one set/remove operation. Unknown request fields and conflicting property keys fail. `note.` prefixes are accepted for property keys; file metadata and formula properties remain read-only. Every target revision and declared property type is checked before publication. The existing 32 MiB transaction history budget, frontmatter validation, permission preservation, and recovery journal apply. One document writer covers the complete batch and rollback; cooperating writers receive busy errors. Stale or invalid preflight leaves every target unchanged. Noncooperating filesystem changes still receive baseline checks. A rollback conflict retains external bytes and its recovery record with a partial-completion result. Results include each target's revision and `changed` state. Property-only changes do not count toward writing goals.
+
 ## Search
 
 ```sh

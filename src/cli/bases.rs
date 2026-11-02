@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool};
 
+mod edits;
+
 fn invalid(error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<OperationError>().is_some()
         || error.downcast_ref::<std::io::Error>().is_some()
@@ -17,6 +19,16 @@ fn invalid(error: anyhow::Error) -> anyhow::Error {
         error
     } else {
         OperationError::new(ErrorCode::InvalidInput, format!("Bases: {error:#}")).into()
+    }
+}
+
+fn operation_error(error: anyhow::Error, cancelled: &AtomicBool) -> anyhow::Error {
+    if crate::operation::error_code(&error) != ErrorCode::PartialCompletion
+        && cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        OperationError::new(ErrorCode::Interrupted, "Bases operation cancelled").into()
+    } else {
+        invalid(error)
     }
 }
 
@@ -137,13 +149,7 @@ fn query(
             &cancelled,
         )
     })()
-    .map_err(|error| {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-            OperationError::new(ErrorCode::Interrupted, "Bases query cancelled").into()
-        } else {
-            invalid(error)
-        }
-    })?;
+    .map_err(|error| operation_error(error, &cancelled))?;
     if let Some((format, path, overwrite)) = export {
         let text = crate::bases::export::export(
             &query.columns,
@@ -298,6 +304,10 @@ pub(super) fn run(context: &CommandContext, action: BasesCmd) -> Result<Output> 
             output,
             overwrite,
         } => query(&storage, args, None, Some((format, output, overwrite))),
+        BasesCmd::Views { action } => edits::views(&storage, action),
+        BasesCmd::Formulas { action } => edits::formulas(&storage, action),
+        BasesCmd::Fields { action } => edits::fields(&storage, action),
+        BasesCmd::Properties { action } => edits::properties(&storage, action),
     }
 }
 

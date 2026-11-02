@@ -115,6 +115,287 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn bases_authoring_is_lossless_revision_checked_and_retains_unrelated_invalid_views() {
+    let vault = Vault::new();
+    let path = vault.root.join("board.base");
+    fs::write(&path, "# retain comment\nviews:\n  - type: table\n    name: Table\n    order: [file.name]\nunknown: {kept: true}\n").unwrap();
+    let first = vault.json(&["bases", "get", "board.base"]);
+    vault.json(&[
+        "bases",
+        "views",
+        "add",
+        "board.base",
+        "Cards",
+        "--layout",
+        "cards",
+    ]);
+    let views = vault.json(&["bases", "views", "list", "board.base"]);
+    assert_eq!(views["items"][1]["name"], "Cards");
+    vault.json(&[
+        "bases",
+        "views",
+        "add",
+        "board.base",
+        "Other",
+        "--layout",
+        "table",
+    ]);
+    vault.json(&[
+        "bases",
+        "views",
+        "set",
+        "board.base",
+        "Table",
+        "name",
+        "--value",
+        "\"table\"",
+    ]);
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "views",
+            "unset",
+            "board.base",
+            "Other",
+            "name",
+        ]),
+        4,
+        "ambiguous_target",
+    );
+    vault.json(&[
+        "bases",
+        "views",
+        "set",
+        "board.base",
+        "table",
+        "name",
+        "--value",
+        "\"Table\"",
+    ]);
+    vault.json(&["bases", "views", "remove", "board.base", "Other", "--yes"]);
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "views",
+            "set",
+            "board.base",
+            "Table",
+            "name",
+            "--value",
+            "\"Changed\"",
+            "--if-match",
+            first["revision"].as_str().unwrap(),
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "views",
+            "set",
+            "board.base",
+            "Table",
+            "name",
+            "--value",
+            "\"Cards\"",
+        ]),
+        4,
+        "ambiguous_target",
+    );
+    vault.json(&["bases", "formulas", "set", "board.base", "score", "2 + 3"]);
+    assert_eq!(
+        vault.json(&["bases", "formulas", "list", "board.base"])["formulas"]["score"],
+        "2 + 3"
+    );
+    vault.json(&[
+        "bases",
+        "views",
+        "set",
+        "board.base",
+        "Table",
+        "order",
+        "--value",
+        "[\"file.name\",\"formula.score\"]",
+    ]);
+    let before = fs::read(&path).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "formulas",
+            "set",
+            "board.base",
+            "score",
+            "1 +",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    vault.json(&[
+        "bases",
+        "fields",
+        "set",
+        "board.base",
+        "filters",
+        "--value",
+        "\"file.ext == \\\"md\\\"\"",
+    ]);
+    vault.json(&["bases", "fields", "unset", "board.base", "filters"]);
+    vault.json(&["bases", "views", "unset", "board.base", "Table", "order"]);
+    vault.json(&["bases", "formulas", "remove", "board.base", "score"]);
+    assert_eq!(
+        vault.json(&["bases", "formulas", "remove", "board.base", "score"])["changed"],
+        false
+    );
+    error(
+        vault.run(&["--json", "bases", "views", "remove", "board.base", "Cards"]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&["bases", "views", "remove", "board.base", "Cards", "--yes"]);
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "views",
+            "remove",
+            "board.base",
+            "Table",
+            "--yes",
+        ]),
+        2,
+        "invalid_input",
+    );
+    let source = fs::read_to_string(&path).unwrap();
+    assert!(source.contains("# retain comment") && source.contains("unknown: {kept: true}"));
+    fs::write(
+        &path,
+        source.replace(
+            "unknown:",
+            "  - type: table\n    name: Broken\n    filters: '1 +'\nunknown:",
+        ),
+    )
+    .unwrap();
+    vault.json(&[
+        "bases",
+        "views",
+        "set",
+        "board.base",
+        "Table",
+        "name",
+        "--value",
+        "\"Renamed\"",
+    ]);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("filters: '1 +'")
+    );
+}
+
+#[test]
+fn bases_bulk_properties_validate_every_revision_type_and_recovery_before_writing() {
+    let vault = Vault::new();
+    for path in ["a.md", "b.md"] {
+        fs::write(
+            vault.root.join(path),
+            "---\n# retain\nscore: 1\nobsolete: true\nunknown: {kept: true}\n---\nBody\n",
+        )
+        .unwrap();
+    }
+    fs::create_dir(vault.root.join(".obsidian")).unwrap();
+    fs::write(
+        vault.root.join(".obsidian/types.json"),
+        "{\"types\":{\"score\":\"number\"}}",
+    )
+    .unwrap();
+    let targets = || {
+        ["a.md", "b.md"]
+            .iter()
+            .map(|path| {
+                let note = vault.json(&["notes", "get", path]);
+                serde_json::json!({"path": path, "revision": note["revision"]})
+            })
+            .collect::<Vec<_>>()
+    };
+    let payload =
+        serde_json::json!({"targets": targets(), "set": {"score": 2}, "remove": ["obsolete"]})
+            .to_string();
+    let result = vault.json(&["bases", "properties", "apply", "--body", &payload]);
+    assert_eq!(result["items"].as_array().unwrap().len(), 2);
+    assert_eq!(result["changed"], true);
+    let before = ["a.md", "b.md"].map(|path| fs::read(vault.root.join(path)).unwrap());
+    for source in &before {
+        let source = std::str::from_utf8(source).unwrap();
+        assert!(
+            source.contains("# retain")
+                && source.contains("unknown: {kept: true}")
+                && source.ends_with("Body\n")
+        );
+        assert!(!source.contains("obsolete"));
+    }
+    error(
+        vault.run(&["--json", "bases", "properties", "apply", "--body", &payload]),
+        4,
+        "stale_revision",
+    );
+    let payload =
+        serde_json::json!({"targets": targets(), "set": {"score": 2}, "remove": ["obsolete"]})
+            .to_string();
+    assert_eq!(
+        vault.json(&["bases", "properties", "apply", "--body", &payload])["changed"],
+        false
+    );
+    for changes in [
+        serde_json::json!({"score": "bad"}),
+        serde_json::json!({"formula.score": 2}),
+    ] {
+        let payload = serde_json::json!({"targets": targets(), "set": changes}).to_string();
+        error(
+            vault.run(&["--json", "bases", "properties", "apply", "--body", &payload]),
+            2,
+            "invalid_input",
+        );
+    }
+    let mut stale = targets();
+    stale[1]["revision"] = serde_json::json!(
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    );
+    let payload = serde_json::json!({"targets": stale, "set": {"score": 3}}).to_string();
+    error(
+        vault.run(&["--json", "bases", "properties", "apply", "--body", &payload]),
+        4,
+        "stale_revision",
+    );
+    for (index, path) in ["a.md", "b.md"].iter().enumerate() {
+        assert_eq!(fs::read(vault.root.join(path)).unwrap(), before[index]);
+    }
+    let payload = serde_json::json!({"targets": [{"path": ".clin/private.md", "revision": "missing"}], "set": {"score": 3}}).to_string();
+    error(
+        vault.run(&["--json", "bases", "properties", "apply", "--body", &payload]),
+        2,
+        "invalid_input",
+    );
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    let payload = serde_json::json!({"targets": targets(), "set": {"score": 3}}).to_string();
+    error(
+        vault.run(&["--json", "bases", "properties", "apply", "--body", &payload]),
+        5,
+        "recovery_required",
+    );
+}
+
+#[test]
 fn bases_queries_share_typed_public_results_and_non_overwriting_exports() {
     let vault = Vault::new();
     fs::write(
