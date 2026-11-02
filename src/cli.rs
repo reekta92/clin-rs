@@ -1,4 +1,5 @@
 mod batch;
+mod configuration;
 pub(crate) mod context;
 pub(crate) mod execute;
 pub use execute::entrypoint;
@@ -372,12 +373,27 @@ pub enum TemplatesCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
-    /// Print the config file path.
-    Show,
-    /// Open the config file in $VISUAL or $EDITOR.
+    /// Print the config file path without reading the file.
+    Path,
+    /// Read all effective settings or one dotted key.
+    Get { key: Option<String> },
+    /// Set a dotted key to a JSON value, preserving unrelated settings and comments.
+    Set {
+        key: String,
+        #[arg(long)]
+        value: String,
+    },
+    /// Remove an explicit key so its typed default applies.
+    Unset { key: String },
+    /// Validate configuration without modifying it.
+    Validate,
+    /// Edit a private temporary copy and publish against its captured baseline.
     Edit,
-    /// Reset the configuration to default values.
-    Reset,
+    /// Replace configuration with canonical defaults; preserve vault data and local state.
+    Reset {
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

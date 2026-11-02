@@ -169,7 +169,7 @@ fn management_queries_do_not_initialize_config_keybindings_or_vault_layout() {
         vec!["keybinds", "show"],
         vec!["keybinds", "export"],
         vec!["templates", "list"],
-        vec!["config", "show"],
+        vec!["config", "path"],
         vec!["cache", "status"],
         vec!["maintenance", "inspect"],
     ] {
@@ -178,9 +178,196 @@ fn management_queries_do_not_initialize_config_keybindings_or_vault_layout() {
     assert_eq!(snapshot(vault.directory.path()), before);
     fs::write(&vault.config, "invalid [").unwrap();
     assert_eq!(
-        vault.json(&["config", "show"])["path"],
+        vault.json(&["config", "path"])["path"],
         vault.config.to_string_lossy().as_ref()
     );
+}
+
+#[test]
+fn configuration_queries_need_no_vault_and_never_resolve_credential_values() {
+    let vault = Vault::new();
+    fs::remove_dir(&vault.root).unwrap();
+    fs::write(&vault.config, "[[calendar.caldav]]\nname = 'Example'\nurl = 'https://example.test/calendar/'\nusername = 'user'\npassword_env = 'CLIN_TEST_PASSWORD'\n").unwrap();
+    let before = snapshot(vault.directory.path());
+    let output = vault
+        .command()
+        .env("CLIN_TEST_PASSWORD", "do-not-output-this-secret")
+        .args(["--json", "config", "get", "calendar.caldav"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result["data"]["value"][0]["password_env"],
+        "CLIN_TEST_PASSWORD"
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("do-not-output-this-secret"));
+    assert_eq!(vault.json(&["config", "validate"])["valid"], true);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn configuration_set_unset_and_reset_validate_before_preserving_publication() {
+    let vault = Vault::new();
+    fs::write(
+        &vault.config,
+        "# retain config\n[goals]\nword_goal = 500 # keep comment\n[custom]\nkeep = 'untouched'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        vault.json(&["config", "set", "goals.word_goal", "--value", "650"])["changed"],
+        true
+    );
+    assert_eq!(
+        vault.json(&["config", "set", "goals.word_goal", "--value", "650"])["changed"],
+        false
+    );
+    assert_eq!(
+        vault.json(&["config", "get", "goals.word_goal"])["value"],
+        650
+    );
+    assert_eq!(
+        vault.json(&["config", "unset", "goals.word_goal"])["value"],
+        500
+    );
+    let source = fs::read(&vault.config).unwrap();
+    assert!(String::from_utf8_lossy(&source).contains("keep = 'untouched'"));
+    assert!(String::from_utf8_lossy(&source).contains("# retain config"));
+    for args in [
+        vec!["config", "set", "goals.word_goal", "--value", "\"invalid\""],
+        vec!["config", "set", "core.unknown", "--value", "true"],
+        vec!["config", "set", "core", "--value", "{\"unknown\":true}"],
+        vec!["config", "set", "list.skip_dirs", "--value", "[\"[\"]"],
+        vec!["config", "set", "core.mouse_enabled", "--value", "null"],
+        vec!["config", "reset"],
+    ] {
+        let mut arguments = vec!["--json"];
+        arguments.extend(args);
+        error(vault.run(&arguments), 2, "invalid_input");
+        assert_eq!(fs::read(&vault.config).unwrap(), source);
+    }
+    vault.json(&[
+        "config",
+        "set",
+        "editor.external_command",
+        "--value",
+        "\"nvim\"",
+    ]);
+    assert_eq!(
+        vault.json(&["config", "get", "editor.external_command"])["value"],
+        "nvim"
+    );
+    assert_eq!(vault.json(&["config", "reset", "--yes"])["changed"], true);
+    assert_eq!(vault.json(&["config", "reset", "--yes"])["changed"], false);
+    assert!(fs::read_dir(&vault.root).unwrap().next().is_none());
+}
+
+#[test]
+fn configuration_writes_report_busy_while_reads_remain_available() {
+    let vault = Vault::new();
+    let lock_path = vault.directory.path().join(".config.toml.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .unwrap();
+    lock.try_lock().unwrap();
+    vault.json(&["config", "get"]);
+    error(
+        vault.run(&["--json", "config", "set", "goals.note_goal", "--value", "8"]),
+        5,
+        "busy",
+    );
+    lock.unlock().unwrap();
+    vault.json(&["config", "set", "goals.note_goal", "--value", "8"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_writes_preserve_permissions_and_follow_explicit_config_symlinks() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = Vault::new();
+    let actual = vault.directory.path().join("actual.toml");
+    fs::rename(&vault.config, &actual).unwrap();
+    std::os::unix::fs::symlink(&actual, &vault.config).unwrap();
+    fs::set_permissions(&actual, fs::Permissions::from_mode(0o600)).unwrap();
+    vault.json(&["config", "set", "goals.note_goal", "--value", "8"]);
+    assert!(
+        fs::symlink_metadata(&vault.config)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::metadata(&actual).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::set_permissions(&actual, fs::Permissions::from_mode(0o400)).unwrap();
+    error(
+        vault.run(&["--json", "config", "set", "goals.note_goal", "--value", "9"]),
+        8,
+        "permission_denied",
+    );
+    assert_eq!(
+        vault.json(&["config", "get", "goals.note_goal"])["value"],
+        8
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_editor_retains_invalid_failed_and_stale_edits() {
+    let vault = Vault::new();
+    let script = vault.directory.path().join("config-editor.sh");
+    fs::write(
+        &script,
+        "printf '[goals]\\nnote_goal = 9\\n' > \"$1\"\nprintf editor-output\n",
+    )
+    .unwrap();
+    let run = || {
+        vault
+            .command()
+            .env("VISUAL", format!("sh {}", script.display()))
+            .env("CLIN_TEST_CONFIG", &vault.config)
+            .args(["--json", "config", "edit"])
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stderr, b"editor-output");
+    assert_eq!(
+        vault.json(&["config", "get", "goals.note_goal"])["value"],
+        9
+    );
+    for (script_source, exit, code) in [
+        ("printf invalid > \"$1\"\nexit 17\n", 1, "internal"),
+        ("printf '[' > \"$1\"\n", 2, "invalid_input"),
+        (
+            "printf '# external' > \"$CLIN_TEST_CONFIG\"\nprintf '# local' > \"$1\"\n",
+            4,
+            "stale_revision",
+        ),
+    ] {
+        let before = fs::read(&vault.config).unwrap();
+        fs::write(&script, script_source).unwrap();
+        let failure = error(run(), exit, code);
+        assert!(Path::new(failure["details"]["retained_path"].as_str().unwrap()).is_file());
+        if code != "stale_revision" {
+            assert_eq!(fs::read(&vault.config).unwrap(), before);
+        }
+    }
+    assert_eq!(fs::read_to_string(&vault.config).unwrap(), "# external");
 }
 
 #[test]

@@ -2542,7 +2542,7 @@ mod tests {
         app.popups.active = Some(crate::popups::ActivePopup::Goals(popup));
         app.confirm_goals_popup();
 
-        assert_eq!(app.config.goals.word_goal, 750);
+        assert_eq!(app.config.goals.word_goal, 750, "{:?}", app.status);
 
         // Execute set note goal action
         crate::actions::execute_action("settings.note_goal", &mut app, None)

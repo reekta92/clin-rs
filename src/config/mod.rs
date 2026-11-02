@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 
 pub mod custom_themes;
+pub(crate) mod document;
 pub mod merge;
 pub mod path;
 mod retired;
@@ -151,8 +152,13 @@ impl ClinConfig {
     }
 
     fn load_inner(warnings: &mut Vec<String>) -> Result<Self> {
-        let config_path = Self::config_path()?;
+        let locked = document::ConfigFile::lock(&Self::config_path()?, true)?;
+        let mut config = Self::load_at(&locked.path, warnings)?;
+        config.saved_source = Some((locked.path.clone(), document::read_source(&locked.path)?));
+        Ok(config)
+    }
 
+    fn load_at(config_path: &Path, warnings: &mut Vec<String>) -> Result<Self> {
         if !config_path.exists() {
             if let Some(parent) = config_path.parent() {
                 fs::create_dir_all(parent).context("failed to create config directory")?;
@@ -207,27 +213,23 @@ impl ClinConfig {
                 }
             }
 
-            write_config_file(&config_path)?;
+            write_config_file(config_path)?;
             return Ok(config);
         }
 
-        let content = fs::read_to_string(&config_path).context("failed to read config")?;
-        Self::parse_config(content, Some(&config_path), warnings)
+        let content = fs::read_to_string(config_path).context("failed to read config")?;
+        Self::parse_config(content, Some(config_path), warnings)
     }
 
     /// Load configuration without creating files, persisting migrations, or falling back
     /// after a parse failure. Only a missing default path may use in-memory defaults.
     pub fn read_existing(path: &Path, allow_missing: bool) -> Result<Self> {
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error).context("failed to read config"),
-        };
-        let config = Self::parse_config(content, None, &mut Vec::new())?;
-        let errors = config.validate();
-        anyhow::ensure!(errors.is_empty(), "invalid config: {}", errors.join("; "));
+        let source = document::read_source(path)?;
+        if source.is_none() && !allow_missing {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
+        let mut config = document::validate(source.as_deref().unwrap_or(""))?;
+        config.saved_source = Some((document::identity(path)?, source));
         Ok(config)
     }
 
@@ -650,48 +652,43 @@ impl ClinConfig {
         Ok(config)
     }
 
-    pub fn save(&self) -> Result<()> {
-        let config_path = Self::config_path()?;
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent).context("failed to create config directory")?;
-        }
-
-        let mut doc = if config_path.exists() {
-            let content = fs::read_to_string(&config_path)?;
-            content
-                .parse::<toml_edit::DocumentMut>()
-                .context("failed to parse existing config")?
+    pub fn save(&mut self) -> Result<()> {
+        let locked = document::ConfigFile::lock(&Self::config_path()?, true)?;
+        let config_path = &locked.path;
+        let current = document::read_source(config_path)?;
+        let baseline = if let Some((path, source)) = &self.saved_source {
+            anyhow::ensure!(
+                document::identity(path)? == *config_path,
+                crate::operation::OperationError::new(
+                    crate::operation::ErrorCode::StaleRevision,
+                    "Configuration destination changed; reload before saving."
+                )
+            );
+            Some(document::validate(source.as_deref().unwrap_or(""))?)
         } else {
-            merge::default_config_content()
-                .parse::<toml_edit::DocumentMut>()
-                .context("default config must be valid TOML")?
+            None
         };
-
-        let self_doc: toml_edit::DocumentMut = toml_edit::ser::to_string_pretty(self)
-            .context("failed to serialize config")?
-            .parse()
-            .context("serialized config must be valid TOML")?;
-        for (k, item) in self_doc.iter() {
-            match doc.get_mut(k) {
-                Some(existing) => merge::merge_edit_item(existing, item.clone()),
-                None => {
-                    doc.insert(k, item.clone());
-                }
-            }
-        }
+        let current_config = document::validate(current.as_deref().unwrap_or(""))?;
+        let mut doc: toml_edit::DocumentMut = current.as_deref().unwrap_or("").parse()?;
+        document::merge_changes(&mut doc, baseline.as_ref(), &current_config, self)?;
 
         retired::remove_retired_options(&mut doc);
-        crate::fsutil::atomic_write(&config_path, doc.to_string().as_bytes())?;
+        let source = doc.to_string();
+        let mut saved = document::validate(&source)?;
+        locked.publish(current.as_deref(), &source)?;
+        saved.saved_source = Some((config_path.clone(), Some(source)));
+        *self = saved;
         Ok(())
     }
     /// Atomically replace the effective config file with canonical defaults.
     /// Local state, cache, keys, themes, keybinds, and vault content are retained.
     pub fn reset() -> Result<Self> {
-        let config_path = Self::config_path()?;
-        write_config_file(&config_path)?;
-        let content = fs::read_to_string(&config_path).context("failed to read reset config")?;
-        let mut config: Self = toml::from_str(&content).context("failed to parse reset config")?;
-        config.normalize_sections();
+        let locked = document::ConfigFile::lock(&Self::config_path()?, false)?;
+        let current = document::read_source(&locked.path)?;
+        let source = merge::default_config_content();
+        let mut config = document::validate(&source)?;
+        locked.publish(current.as_deref(), &source)?;
+        config.saved_source = Some((locked.path.clone(), Some(source)));
         Ok(config)
     }
 
@@ -1530,5 +1527,105 @@ max_nodes = 42
             parsed.ui.hint_bar_style.as_config_str(),
             style.as_config_str()
         );
+    }
+
+    #[test]
+    fn coordinated_config_saves_merge_unrelated_fields_and_reject_same_field_conflicts() {
+        let _guard = ConfigTestGuard::lock();
+        let path = ClinConfig::config_path().unwrap();
+        fs::write(&path, "# retain comment\n[core]\nmouse_enabled = true # keep inline\n[custom]\nkeep = 'unknown'\n").unwrap();
+        let mut first = ClinConfig::read_existing(&path, false).unwrap();
+        let mut second = first.clone();
+        first.goals.word_goal = 650;
+        first.save().unwrap();
+        second.goals.note_goal = 7;
+        second.save().unwrap();
+        assert_eq!(second.goals.word_goal, 650);
+        assert_eq!(second.goals.note_goal, 7);
+        let source = fs::read_to_string(&path).unwrap();
+        assert!(source.contains("# retain comment"));
+        assert!(source.contains("# keep inline"));
+        assert!(source.contains("keep = 'unknown'"));
+        first.goals.word_goal = 700;
+        first.save().unwrap();
+        second.goals.word_goal = 900;
+        let error = second.save().unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<crate::operation::OperationError>()
+                .unwrap()
+                .code,
+            crate::operation::ErrorCode::StaleRevision
+        );
+        assert_eq!(
+            ClinConfig::read_existing(&path, false)
+                .unwrap()
+                .goals
+                .word_goal,
+            700
+        );
+        assert_eq!(second.goals.word_goal, 900);
+    }
+
+    #[test]
+    fn config_save_removes_cleared_optional_values_and_preserves_unknown_values() {
+        let _guard = ConfigTestGuard::lock();
+        let path = ClinConfig::config_path().unwrap();
+        fs::write(
+            &path,
+            "[core]\nstorage_path = '/tmp/old'\ncustom = 'retain'\n",
+        )
+        .unwrap();
+        let mut config = ClinConfig::read_existing(&path, false).unwrap();
+        config.core.storage_path = None;
+        config.save().unwrap();
+        let source = fs::read_to_string(path).unwrap();
+        assert!(!source.contains("storage_path"));
+        assert!(source.contains("custom = 'retain'"));
+        config.goals.note_goal = 8;
+        config.save().unwrap();
+    }
+
+    #[test]
+    fn config_save_rejects_destination_changes_without_overwriting_another_profile() {
+        let _guard = ConfigTestGuard::lock();
+        let first = ClinConfig::config_path().unwrap();
+        fs::write(&first, "[goals]\nword_goal = 600\n").unwrap();
+        let mut config = ClinConfig::read_existing(&first, false).unwrap();
+        let second = first.with_file_name("other.toml");
+        fs::write(&second, "# separate profile\n").unwrap();
+        set_config_path_override(second.clone());
+        config.goals.word_goal = 700;
+        let error = config.save().unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<crate::operation::OperationError>()
+                .unwrap()
+                .code,
+            crate::operation::ErrorCode::StaleRevision
+        );
+        assert_eq!(fs::read_to_string(second).unwrap(), "# separate profile\n");
+    }
+
+    #[test]
+    fn config_rollback_preserves_unrelated_changes_after_a_published_candidate() {
+        let _guard = ConfigTestGuard::lock();
+        let path = ClinConfig::config_path().unwrap();
+        fs::write(&path, "[core]\nstorage_path = '/tmp/original'\n").unwrap();
+        let mut previous = ClinConfig::read_existing(&path, false).unwrap();
+        let mut candidate = previous.clone();
+        candidate.core.storage_path = Some(PathBuf::from("/tmp/selected"));
+        candidate.save().unwrap();
+        previous.saved_source = candidate.saved_source.clone();
+        let mut concurrent = ClinConfig::read_existing(&path, false).unwrap();
+        concurrent.goals.word_goal = 650;
+        concurrent.save().unwrap();
+        previous.save().unwrap();
+        let restored = ClinConfig::read_existing(&path, false).unwrap();
+        assert_eq!(
+            restored.core.storage_path,
+            Some(PathBuf::from("/tmp/original"))
+        );
+        assert_eq!(restored.goals.word_goal, 650);
     }
 }

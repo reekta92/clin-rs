@@ -369,7 +369,7 @@ native clipboard, SSH/OSC 52, tmux, and app-local fallback behavior.
 
 ## Configuration
 
-Run `clin config show` to print the active configuration file path. Active-preset keybinds live at `<config-dir>/keybinds/<preset>.toml`.
+Run `clin config path` to print the active configuration file path. Active-preset keybinds live at `<config-dir>/keybinds/<preset>.toml`.
 
 See the [full configuration reference](docs/CONFIG_REFERENCE.md) for all available options and [keybind presets](docs/KEYBIND_PRESETS.md) for editor-style presets.
 
@@ -492,9 +492,13 @@ clin cache reset                  Delete only current vault's scoped note-summar
 clin templates list               List templates; report invalid files as partial results
 clin templates init               Create example templates
 
-clin config show                  Print the config file path
-clin config edit                  Open config in $VISUAL or $EDITOR
-clin config reset                 Reset config to default values
+clin config path                  Print the config file path
+clin config get [KEY]             Read effective settings or one dotted key
+clin config set KEY --value JSON  Validate and update a typed setting
+clin config unset KEY             Remove an explicit setting so its default applies
+clin config validate              Validate config without changes
+clin config edit                  Edit a private copy; validate and publish against its baseline
+clin config reset --yes           Reset config to default values
 
 clin --setup                      Force first-run setup wizard
 clin --version                    Print version

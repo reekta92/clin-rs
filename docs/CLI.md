@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, management queries, and explicit maintenance commands have the contracts below. The remaining management mutations retain human output while their migration continues. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, configuration operations, management queries, and explicit maintenance commands have the contracts below. The remaining management mutations retain human output while their migration continues. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -25,7 +25,7 @@ clin --vault /path/to/new-vault vaults init
 clin maintenance inspect --json
 clin maintenance recover --yes --json
 clin storage show --json
-clin config show --json
+clin config path --json
 clin keybinds export --json
 clin cache status --json
 clin cache reset --json
@@ -33,7 +33,28 @@ clin cache reset --json
 
 `vaults init` creates the selected vault directory without migration, recovery, or configuration changes. Repeating it reports `changed: false`. `maintenance inspect` lists pending recovery records without modifying them. Explicit recovery requires `--yes`, reports a busy lease when a TUI recovery worker is active, and retains conflicts or corrupt records. Retained records produce exit status 7 with `records_removed`, `records_retained`, and `complete: false`. Editor-only drafts require the TUI; legacy encrypted records require the previous release.
 
-`storage show` reports the selected vault path. `config show` reports the config path even if the file is missing or malformed. Keybinding queries validate existing overrides without creating default files. `cache status` and `cache reset` address only the selected vault's scoped summary cache; reset preserves legacy caches and other vaults' caches.
+`storage show` reports the selected vault path. `config path` reports the config path even if the file is missing or malformed. Keybinding queries validate existing overrides without creating default files. `cache status` and `cache reset` address only the selected vault's scoped summary cache; reset preserves legacy caches and other vaults' caches.
+
+## Configuration
+
+```sh
+clin config path
+clin config get --json
+clin config get goals.word_goal --json
+clin config set goals.word_goal --value 750
+clin config set ui.theme --value '"nord"'
+clin config set editor.external_command --value '"nvim"'
+clin config unset editor.external_command
+clin config validate --json
+clin config edit
+clin config reset --yes
+```
+
+Configuration commands need no vault. `get` returns effective typed settings; unknown or omitted optional keys return `not_found`. Dotted keys use letters, digits, and underscores. Update named maps and arrays through their owning key, such as `core.vault_names` or `calendar.caldav`. `--value` is JSON; strings must include JSON quotes. Unknown keys, unknown nested fields, invalid types, null values, and invalid configuration values fail before publication. Unset removes an explicit value so its default applies. Credential references such as `password_env` remain literal variable names in output.
+
+Writes use a native configuration lock, preserve unrelated values and comments, and retain existing file permissions. Config symlinks resolve to their target for coordinated publication. Busy writers return status 5; read-only files return status 8. TUI saves merge field changes against their loaded baseline, preserve unrelated concurrent settings, and reject conflicting field changes with status 4. A successful save refreshes its baseline and effective settings.
+
+External config editing uses the same private temporary-file workflow as note editing. It can repair malformed existing configuration. Editor failure, invalid edited TOML, or an intervening config change retains the temporary input and reports its path. Reset requires `--yes`, can repair malformed configuration, and preserves vault data and local state. `path`, `get`, and `validate` never create files or locks.
 
 ## Content input and output
 
@@ -197,6 +218,8 @@ External editing is explicit. The editor command comes from `editor.external_com
 | `notes quick CONTENT TITLE` | `notes create --title TITLE --body CONTENT` |
 | `notes cat TITLE` | `notes get --title TITLE --raw` |
 | `notes open TITLE` | `tui --open PATH` |
+| `config show` | `config path` |
+| `config reset` | `config reset --yes` |
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 

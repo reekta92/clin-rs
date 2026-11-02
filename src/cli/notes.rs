@@ -545,23 +545,8 @@ fn tags(context: &CommandContext, storage: &Storage, action: TagsCmd) -> Result<
 }
 
 fn edit(context: &CommandContext, storage: &Storage, path: &str) -> Result<Output> {
-    use std::io::Write;
     note_path(storage, path)?;
     let baseline = storage.load_document(path)?;
-    let temp = crate::fsutil::unique_temp_path("md");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temp)
-        .context("failed to create editor input")?;
-    let guard = crate::fsutil::SecretTempFile::new(temp.clone());
-    file.write_all(baseline.source().as_bytes())?;
-    drop(file);
     let editor = context
         .config
         .editor
@@ -572,50 +557,10 @@ fn edit(context: &CommandContext, storage: &Storage, path: &str) -> Result<Outpu
         .ok_or_else(|| {
             invalid("Set editor.external_command, VISUAL, or EDITOR before using notes edit.")
         })?;
-    let result = (|| -> Result<Output> {
-        let mut command = crate::fsutil::external_command(&editor);
-        command.arg(&temp);
-        super::input::editor_stdout_to_stderr(&mut command)?;
-        let status = command
-            .status()
-            .context("failed to launch external editor")?;
-        if !status.success() {
-            return Err(OperationError::new(
-                ErrorCode::Internal,
-                format!("External editor exited with {status}."),
-            )
-            .into());
-        }
-        let source =
-            crate::storage::documents::read_bounded_text(&temp, super::input::MAX_TEXT_BYTES)?;
+    super::input::edit_source("md", baseline.source(), &editor, path, |source| {
         validate_source(storage, &source)?;
         let writer = storage.saved_data_writer()?;
         let saved = writer.save_document(&baseline, &source)?;
         changed(&saved, saved.source() != baseline.source())
-    })();
-    match result {
-        Ok(output) => Ok(output),
-        Err(error) => {
-            let retained = guard.persist();
-            let published = error
-                .downcast_ref::<OperationError>()
-                .and_then(|error| error.details.get("published"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let mut failure = OperationError::new(
-                super::output::error_code(&error),
-                format!(
-                    "External edit {}; edits retained at {}.",
-                    if published {
-                        "was published, but finalization failed"
-                    } else {
-                        "was not published"
-                    },
-                    retained.display()
-                ),
-            );
-            failure.details = serde_json::json!({"published": published, "path": path, "retained_path": retained});
-            Err(anyhow::Error::new(failure).context(error))
-        }
-    }
+    })
 }

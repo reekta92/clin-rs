@@ -85,3 +85,5 @@ records.
 ## CLI automation migration
 
 Core note automation now uses paths including extensions. `notes create` always exits, reads stdin only with `--stdin`, and refuses destination collisions. `notes get` returns a revision; `notes replace` requires that revision through `--if-match`. Explicit title reads reject ambiguity, and invalid or missing explicitly selected configuration fails before mutation. Replace `notes new`, `quick`, `cat`, and `open` usage using the [CLI migration table](CLI.md#migration-from-the-previous-cli). Inspect `clin capabilities --json` for currently implemented commands and JSON support as the remaining rework is delivered.
+
+Replace `config show` with `config path` and add `--yes` to `config reset`. Configuration can be queried and updated without opening a vault. TUI settings now merge unrelated concurrent changes and reject conflicting changes to the same field. Library callers must use a mutable configuration when calling `ClinConfig::save`, which refreshes its effective values and persistence baseline.

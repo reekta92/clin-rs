@@ -739,7 +739,7 @@ pub struct CalDavAccount {
     pub password_env: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ClinConfig {
     pub notes: NotesConfig,
@@ -764,6 +764,25 @@ pub struct ClinConfig {
     pub features: FeaturesConfig,
     #[serde(skip)]
     pub accent_hint_migrated: bool,
+    #[serde(skip)]
+    pub(crate) saved_source: Option<(PathBuf, Option<String>)>,
+}
+
+impl PartialEq for ClinConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.notes == other.notes
+            && self.core == other.core
+            && self.ui == other.ui
+            && self.list == other.list
+            && self.editor == other.editor
+            && self.graf == other.graf
+            && self.goals == other.goals
+            && self.calendar == other.calendar
+            && self.image == other.image
+            && self.statusline == other.statusline
+            && self.features == other.features
+            && self.accent_hint_migrated == other.accent_hint_migrated
+    }
 }
 
 /// Graph data-viz colors (node/edge/label). Distinct from

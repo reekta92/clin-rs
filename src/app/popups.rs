@@ -1098,7 +1098,7 @@ template = """
     /// Finish setup. A changed vault is initialized and committed for a clean
     /// in-process session rebootstrap; unchanged setup keeps normal flow.
     pub fn finish_setup(&mut self) {
-        let previous_config = self.config.clone();
+        let mut previous_config = self.config.clone();
         self.apply_setup_live();
 
         if self.list.notes_layout != self.config.list.default_view {
@@ -1214,6 +1214,7 @@ template = """
             }
             return;
         }
+        previous_config.saved_source = candidate.saved_source.clone();
         self.config = candidate;
         self.setup_rebootstrap = Some(crate::setup::SetupRebootstrapRequest {
             storage,

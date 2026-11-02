@@ -1284,8 +1284,6 @@ mod tests {
     fn apply_setup_live_writes_7_fields() {
         let _lock = crate::config::ConfigTestGuard::lock();
         let mut app = make_app();
-        let config_file_path = app.storage.config_dir.join("config.toml");
-        crate::config::set_config_path_override(config_file_path);
 
         let (themes, is_custom) = crate::setup::build_theme_list();
         app.setup_state = Some(crate::setup::SetupState {
@@ -1340,7 +1338,7 @@ mod tests {
         assert!(!app.config.features.calendar.is_enabled());
         assert!(!app.list.calendar_enabled);
         // finish_setup tears down the view.
-        assert!(app.setup_state.is_none());
+        assert!(app.setup_state.is_none(), "{:?}", app.status);
         assert_eq!(app.mode, crate::app::ViewMode::List);
     }
 
@@ -1395,8 +1393,6 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
         let _lock = crate::config::ConfigTestGuard::lock();
         let mut app = make_app();
-        let config_file_path = app.storage.config_dir.join("config.toml");
-        crate::config::set_config_path_override(config_file_path);
 
         let (themes, is_custom) = crate::setup::build_theme_list();
         app.setup_state = Some(crate::setup::SetupState {
@@ -1454,7 +1450,7 @@ mod tests {
             state: KeyEventState::empty(),
         };
         crate::events::handle_setup_keys(&mut app, y, ratatui::layout::Rect::new(0, 0, 120, 40));
-        assert!(app.setup_state.is_none());
+        assert!(app.setup_state.is_none(), "{:?}", app.status);
         assert_eq!(app.mode, crate::app::ViewMode::List);
         assert_eq!(app.config.ui.theme, "gruvbox");
     }
@@ -1463,8 +1459,6 @@ mod tests {
     fn test_toggle_smart_folders() {
         let _lock = crate::config::ConfigTestGuard::lock();
         let mut app = make_app();
-        let config_file_path = app.storage.config_dir.join("config.toml");
-        crate::config::set_config_path_override(config_file_path);
 
         app.config.features.smart_folders = crate::config::FeatureState::Disabled;
         app.toggle_smart_folders();

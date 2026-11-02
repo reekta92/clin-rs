@@ -479,7 +479,7 @@ fn run_tui_session(app: &mut App) -> Result<()> {
         };
 
         let rebootstrap = app.setup_rebootstrap.take();
-        if let Some(request) = rebootstrap {
+        if let Some(mut request) = rebootstrap {
             crate::session::finish_session_for_rebootstrap(app, guard)?;
             match result {
                 Ok(Ok(())) => {}

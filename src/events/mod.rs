@@ -3066,7 +3066,7 @@ mod tests {
         // Enter on vaultB: rebootstrap request, overlay closed, config updated.
         handle_global_popups_and_palette(&mut app, vault_key(KeyCode::Down), Rect::default());
         handle_global_popups_and_palette(&mut app, vault_key(KeyCode::Enter), Rect::default());
-        assert!(app.vault_switcher.is_none());
+        assert!(app.vault_switcher.is_none(), "{:?}", app.status);
         assert!(app.should_quit);
         let request = app.setup_rebootstrap.as_ref().unwrap();
         assert_eq!(request.selected_path, vault_b);
@@ -3085,6 +3085,6 @@ mod tests {
             vault_key(KeyCode::F(4)),
             Rect::default()
         ));
-        assert!(app.vault_switcher.is_none());
+        assert!(app.vault_switcher.is_none(), "{:?}", app.status);
     }
 }

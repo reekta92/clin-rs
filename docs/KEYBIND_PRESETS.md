@@ -10,7 +10,7 @@ These presets apply to all navigation surfaces throughout the application (such 
 
 ## Configuration
 
-Set the preset under `[core]` in the active configuration file; `clin config show` prints its path. Keybind files are stored at `<config-dir>/keybinds/<preset>.toml`.
+Set the preset under `[core]` in the active configuration file; `clin config path` prints its path. Keybind files are stored at `<config-dir>/keybinds/<preset>.toml`.
 
 ```toml
 [core]

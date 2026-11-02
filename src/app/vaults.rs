@@ -84,7 +84,7 @@ impl App {
             self.set_temporary_status(&format!("Vault switch blocked: {error:#}"));
             return;
         }
-        let previous_config = self.config.clone();
+        let mut previous_config = self.config.clone();
         let mut candidate = self.config.clone();
 
         let (storage_result, warnings) = if crate::config::has_storage_path_override() {
@@ -116,6 +116,7 @@ impl App {
                 self.set_temporary_status(&format!("Failed to save config: {error}"));
                 return;
             }
+            previous_config.saved_source = candidate.saved_source.clone();
             self.config = candidate;
         }
 

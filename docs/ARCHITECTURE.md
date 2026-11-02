@@ -456,6 +456,8 @@ Palette top-level navigation in `app/views.rs` guards writes, saves active/suspe
 
 ## Persistence ownership
 
+`config::document` owns native configuration coordination, raw-source checks, comment-preserving field changes, and permission-preserving publication. Strict CLI reads never create locks or persist migrations. TUI configuration loads and saves wait for short configuration writes; headless writes report a busy lock. `ClinConfig::save(&mut self)` merges changes against its loaded baseline, rejects competing changes to the same field, then refreshes effective settings and its baseline. Explicit external config editing publishes a validated temporary source only if its captured disk source still matches.
+
 A loaded `Note` carries an immutable raw-source `DocumentSnapshot`. Ordinary note saves reuse guarded public document storage for baseline validation, read-only checks, permission-preserving atomic publication, and native write coordination. New notes publish without replacing an existing file. Ordinary saves keep filenames stable.
 
 `storage::drafts::DraftWorker` coalesces latest recovery sources off the input thread. Save/session boundaries flush it before recovery cleanup. `storage::document_recovery` stores version-2 plaintext drafts and transaction journals under private Unix permissions; old encrypted journals remain separate and untouched.

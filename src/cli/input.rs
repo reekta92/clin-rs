@@ -92,3 +92,70 @@ pub(crate) fn editor_stdout_to_stderr(command: &mut std::process::Command) -> Re
 #[cfg(test)]
 #[path = "../stdin_tests.rs"]
 mod stdin_tests;
+
+pub(super) fn edit_source(
+    extension: &str,
+    source: &str,
+    editor: &str,
+    target: &str,
+    publish: impl FnOnce(String) -> anyhow::Result<super::output::Output>,
+) -> anyhow::Result<super::output::Output> {
+    use anyhow::Context;
+    use std::io::Write;
+    let temp = crate::fsutil::unique_temp_path(extension);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .context("failed to create editor input")?;
+    let guard = crate::fsutil::SecretTempFile::new(temp.clone());
+    file.write_all(source.as_bytes())?;
+    drop(file);
+    let result = (|| {
+        let mut command = crate::fsutil::external_command(editor);
+        command.arg(&temp);
+        editor_stdout_to_stderr(&mut command)?;
+        let status = command
+            .status()
+            .context("failed to launch external editor")?;
+        if !status.success() {
+            return Err(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::Internal,
+                format!("External editor exited with {status}."),
+            )
+            .into());
+        }
+        publish(crate::storage::documents::read_bounded_text(
+            &temp,
+            MAX_TEXT_BYTES,
+        )?)
+    })();
+    result.map_err(|error| {
+        let retained = guard.persist();
+        let published = error
+            .downcast_ref::<crate::operation::OperationError>()
+            .and_then(|error| error.details.get("published"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let mut failure = crate::operation::OperationError::new(
+            super::output::error_code(&error),
+            format!(
+                "External edit {}; edits retained at {}.",
+                if published {
+                    "was published, but finalization failed"
+                } else {
+                    "was not published"
+                },
+                retained.display()
+            ),
+        );
+        failure.details =
+            serde_json::json!({"published": published, "path": target, "retained_path": retained});
+        anyhow::Error::new(failure).context(error)
+    })
+}

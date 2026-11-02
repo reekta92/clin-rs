@@ -1,4 +1,4 @@
-use super::{Cli, Command, ConfigCmd, KeybindsCmd, StorageCmd, TemplatesCmd};
+use super::{Cli, Command, KeybindsCmd, StorageCmd, TemplatesCmd};
 use crate::config::ClinConfig;
 use crate::storage::Storage;
 use crate::{console, migration, run_tui_session};
@@ -65,18 +65,8 @@ fn execute(cli: Cli) -> Result<()> {
     if matches!(cli.command, Some(Command::Capabilities)) {
         return capabilities()?.write(cli.json);
     }
-    if matches!(
-        cli.command,
-        Some(Command::Config {
-            action: ConfigCmd::Show
-        })
-    ) {
-        let path = cli.config.map_or_else(ClinConfig::config_path, Ok)?;
-        return super::output::Output::new(
-            serde_json::json!({"path": path}),
-            format!("{}\n", path.display()),
-        )?
-        .write(cli.json);
+    if let Some(Command::Config { action }) = cli.command {
+        return super::configuration::run(cli.config, action)?.write(cli.json);
     }
     let context = super::context::CommandContext::open(cli.config.clone(), cli.vault.clone())?;
     if let Some(Command::Folders { action }) = cli.command {
@@ -118,7 +108,7 @@ fn execute(cli: Cli) -> Result<()> {
         Some(Command::Storage { action }) => run_storage(action),
         Some(Command::Keybinds { action }) => run_keybinds(action),
         Some(Command::Templates { action }) => run_templates(action),
-        Some(Command::Config { action }) => run_config(action),
+        Some(Command::Config { .. }) => unreachable!("config dispatched above"),
         Some(Command::Cache { .. } | Command::Vaults { .. } | Command::Maintenance { .. }) => {
             unreachable!("management command dispatched above")
         }
@@ -143,16 +133,13 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("files ")
                     || path.starts_with("folders ")
                     || path.starts_with("notes ")
+                    || path.starts_with("config ")
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")
                     || path.starts_with("vaults ")
                     || matches!(
                         path.as_str(),
-                        "config show"
-                            | "storage show"
-                            | "templates list"
-                            | "keybinds show"
-                            | "keybinds export"
+                        "storage show" | "templates list" | "keybinds show" | "keybinds export"
                     );
                 paths.push(serde_json::json!({"command": path, "json": json}));
             }
@@ -422,35 +409,6 @@ fn run_templates(action: TemplatesCmd) -> Result<()> {
                     console::dim(&format!("({})", t.filename))
                 );
             }
-            Ok(())
-        }
-    }
-}
-
-fn run_config(action: ConfigCmd) -> Result<()> {
-    match action {
-        ConfigCmd::Show => unreachable!("read command dispatched above"),
-        ConfigCmd::Edit => {
-            let path = ClinConfig::config_path()?;
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "no editor set; define $VISUAL or $EDITOR (e.g. export EDITOR=nvim)"
-                    )
-                })?;
-            std::process::Command::new(&editor)
-                .arg(&path)
-                .status()
-                .with_context(|| format!("failed to launch editor: {editor}"))?;
-            Ok(())
-        }
-        ConfigCmd::Reset => {
-            let _ = ClinConfig::reset()?;
-            println!(
-                "{}",
-                console::success("Configuration reset to default values.")
-            );
             Ok(())
         }
     }
