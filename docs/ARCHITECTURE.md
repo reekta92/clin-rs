@@ -80,6 +80,8 @@ Adding a `ViewMode` requires an exhaustive hint choice in `ui::footer`; drawing 
 
 `calendar::view` owns the Calendar overlay and Notes mini-month; `calendar::ical` owns RFC 5545 parsing, recurrence, and schedule edits. `calendar::store` owns per-vault atomic event storage, stale-write checks, and note associations through guarded frontmatter writes. `calendar::dav` owns RFC 4791 discovery and conditional synchronization. A manual sync runs on a worker with a captured vault storage handle and a separate calendar lock; main/editor loops poll completion without blocking note editing. Calendar navigation reuses the shared save/departure and history paths. See [Calendar](CALENDAR.md) for protocol and recurrence limits.
 
+Headless Calendar inspection reads the existing store directly and shares occurrence expansion with the TUI. Date queries use half-open ranges, retain actual UTC instants alongside local display times, and cap aggregate expansion at 10,000 occurrences with visible partial-result warnings. Note association discovery uses public metadata. Calendar revisions hash exact saved store bytes; inspection never initializes private storage or contacts CalDAV.
+
 ## Event Loop Structure
 
 ### Main Loop (`lib.rs` → `run_app()`)

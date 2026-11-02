@@ -18,6 +18,8 @@ pub struct Occurrence {
     pub location: String,
     pub description: String,
     pub recurring: bool,
+    pub start_utc: Option<DateTime<Utc>>,
+    pub end_utc: Option<DateTime<Utc>>,
 }
 
 impl Occurrence {
@@ -351,7 +353,13 @@ pub fn occurrences(
             } else {
                 end.with_timezone(&Local).naive_local()
             };
-            if local_start.date() >= until || local_end < from.and_time(chrono::NaiveTime::MIN) {
+            let lower = from.and_time(chrono::NaiveTime::MIN);
+            let before_range = if start == end {
+                local_end < lower
+            } else {
+                local_end <= lower
+            };
+            if local_start.date() >= until || before_range {
                 continue;
             }
             output.push(Occurrence {
@@ -363,6 +371,8 @@ pub fn occurrences(
                 location: e.get_location().unwrap_or_default().to_owned(),
                 description: e.get_description().unwrap_or_default().to_owned(),
                 recurring: recurring || e.get_recurrence_id().is_some(),
+                start_utc: (!all_day).then(|| start.with_timezone(&Utc)),
+                end_utc: (!all_day).then(|| end.with_timezone(&Utc)),
             });
         }
     }

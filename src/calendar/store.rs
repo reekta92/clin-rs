@@ -85,6 +85,17 @@ pub struct Store {
 }
 
 fn read_store(storage: &Storage) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(storage.data_dir.join(".clin")) {
+        Ok(metadata) => ensure!(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "Calendar support directory must be a real directory",
+            )
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
     let path = storage.data_dir.join(".clin/calendar.json");
     match fs::symlink_metadata(&path) {
         Ok(metadata) => ensure!(
@@ -103,6 +114,10 @@ fn read_store(storage: &Storage) -> Result<Option<Vec<u8>>> {
 }
 
 impl Store {
+    pub(crate) fn source_revision(&self) -> String {
+        crate::storage::documents::source_revision(self.baseline.as_deref().unwrap_or_default())
+    }
+
     pub fn load(storage: &Storage) -> Result<Self> {
         let baseline = read_store(storage)?;
         let data: Data = baseline
@@ -113,7 +128,10 @@ impl Store {
             .unwrap_or_default();
         ensure!(
             data.version == 1,
-            "Unsupported calendar store version; original retained"
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::Unsupported,
+                "Unsupported calendar store version; original retained",
+            )
         );
         let mut ids = std::collections::HashSet::new();
         for r in &data.resources {
@@ -440,7 +458,7 @@ impl Service {
     }
 }
 
-fn expand_events(
+pub(crate) fn expand_events(
     data: &Data,
     from: NaiveDate,
     until: NaiveDate,
@@ -453,7 +471,17 @@ fn expand_events(
             anyhow::bail!("Calendar rendering cancelled");
         }
         match ical::occurrences(&resource.source, &resource.id, from, until) {
-            Ok(items) => events.extend(items),
+            Ok(items) => {
+                let remaining = 10_000_usize.saturating_sub(events.len());
+                if items.len() > remaining {
+                    events.extend(items.into_iter().take(remaining));
+                    warnings.push(
+                        "Calendar occurrence total exceeded 10000; narrow the date range".into(),
+                    );
+                    break;
+                }
+                events.extend(items);
+            }
             Err(error) => warnings.push(format!(
                 "{}: {error:#} (source retained; export available)",
                 resource.id

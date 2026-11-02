@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, configuration, vault and keybinding management, templates, and explicit maintenance commands have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, and Calendar inspection have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -184,6 +184,22 @@ clin notes trash archive/renamed.md --yes
 
 Copy preserves source bytes, Unix permissions, and dependent subnotes. Move and rename preserve dependent subnote ownership. A failure after primary publication reports `partial_completion` with publication details. Trash uses the operating system backend and requires `--yes`.
 
+## Calendar inspection
+
+```sh
+clin calendar events list --json
+clin calendar events list --deleted --limit 100 --offset 0 --json
+clin calendar events get EVENT_ID --json
+clin calendar events get EVENT_ID --raw
+clin calendar collections --json
+clin calendar conflicts list --json
+clin calendar occurrences --from 2026-10-01 --until 2026-11-01 --json
+```
+
+Calendar inspection requires the Calendar feature. Commands read the saved per-vault store without creating it or contacting a server. Event resource IDs remain stable UUIDs, distinct from iCalendar UIDs. Event lists sort by resource ID; `--deleted` includes pending remote deletions. `events get --raw` returns exact saved iCalendar source, including retained extension properties. Results include an opaque `revision` over the complete saved Calendar store bytes; any stored Calendar change invalidates that revision. Unsupported store versions and private support-directory aliases fail explicitly.
+
+Occurrence queries require an explicit half-open local-date range: `--from` is included and `--until` is excluded. Positive-duration events ending exactly at the first midnight are excluded. Timed events include RFC 3339 local times with offsets and UTC instants; all-day events use date strings and exclusive end dates, with null UTC fields. Recurrence and timezone handling reuse the TUI engine. Existing per-series expansion limits and a shared 10,000-occurrence aggregate limit produce warnings and partial-completion status when exceeded. Linked public notes sort deterministically; unavailable associations also produce partial completion. Pagination applies after expansion and sorting. Collections and conflicts expose saved state only. Calendar mutation, explicit export, and synchronization commands are subsequent delivery steps.
+
 ## Bases
 
 ```sh
@@ -204,7 +220,7 @@ Queries call the same public metadata loader, expression evaluator, work budgets
 
 JSON results include the Base revision, resolved view, columns, paginated `items`, groups, summaries, matched and returned totals, and diagnostics in `warnings`. Each cell has `type` and `value`; nested values retain types. Objects use ordered key/value entries. Dates use RFC 3339; durations expose months and milliseconds. Non-finite numbers use `NaN`, `Infinity`, or `-Infinity` strings with type `number`. Strings with unpaired UTF-16 surrogates additionally expose exact `utf16` code units. Group `row_indexes` refer to absolute item indexes and include only the current page; group and overall summaries cover the complete query result. A saved view limit applies before CLI pagination.
 
-Exports include every row selected by the saved view, without CLI pagination, and retain the existing 16 MiB export bound and CSV spreadsheet-formula protection. An explicit filesystem output and existing parent directory are required. Existing destinations fail unless `--overwrite` is supplied. Publication is atomic and preserves existing file permissions on replacement; a failure after publication retains the committed output details. Markdown escapes raw HTML and cell separators. Exports do not execute rendered content.
+Exports include every row selected by the saved view, without CLI pagination, and enforce the 16 MiB export bound even for header-only results. CSV protects both data cells and column headers against spreadsheet formulas. An explicit filesystem output and existing parent directory are required. Existing destinations fail unless `--overwrite` is supplied. Publication is atomic and preserves existing file permissions on replacement; a failure after publication retains the committed output details. Markdown escapes raw HTML and cell separators. Exports do not execute rendered content.
 
 ```sh
 clin bases views list inventory.base --json
@@ -456,4 +472,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. The remaining management-family redesign, domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Calendar mutations and synchronization, visual domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.

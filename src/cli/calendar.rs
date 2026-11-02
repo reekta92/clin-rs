@@ -1,0 +1,183 @@
+use super::context::CommandContext;
+use super::output::Output;
+use super::{CalendarCmd, CalendarConflictsCmd, CalendarEventsCmd, Pagination};
+use crate::calendar::{
+    ical,
+    store::{self, Resource, Store},
+};
+use crate::operation::{ErrorCode, OperationError};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+fn failure(error: anyhow::Error, cancelled: &AtomicBool) -> anyhow::Error {
+    if cancelled.load(Ordering::Relaxed) {
+        OperationError::new(ErrorCode::Interrupted, "Calendar operation cancelled").into()
+    } else if error.downcast_ref::<OperationError>().is_some()
+        || error.downcast_ref::<std::io::Error>().is_some()
+    {
+        error
+    } else {
+        OperationError::new(ErrorCode::InvalidInput, format!("Calendar: {error:#}")).into()
+    }
+}
+
+fn resource(resource: &Resource) -> (Value, Option<String>) {
+    let draft = ical::Draft::from_source(&resource.source);
+    let warning = draft
+        .as_ref()
+        .err()
+        .map(|error| format!("{}: {error:#}; source retained", resource.id));
+    let event = draft.ok().map(|draft| {
+        json!({
+            "title": draft.title, "start": draft.start, "end": draft.end,
+            "location": draft.location, "description": draft.description, "repeat": draft.repeat,
+        })
+    });
+    (
+        json!({"id": resource.id, "uid": ical::parse(&resource.source).and_then(|doc| ical::uid(&doc)).ok(),
+        "event": event, "collection": resource.collection, "deleted": resource.deleted,
+        "pending_sync": resource.collection.is_some() && resource.dirty(), "conflict": resource.conflict.is_some()}),
+        warning,
+    )
+}
+
+fn collection(
+    store: &Store,
+    items: Vec<Value>,
+    page: &Pagination,
+    warnings: Vec<String>,
+) -> Result<Output> {
+    let mut output = super::discovery::collection(items, page, warnings)?;
+    output.data["revision"] = json!(store.source_revision());
+    Ok(output)
+}
+
+pub(super) fn run(context: &CommandContext, action: CalendarCmd) -> Result<Output> {
+    ensure!(
+        context.config.features.calendar.is_enabled(),
+        OperationError::new(ErrorCode::FeatureDisabled, "Calendar is disabled")
+    );
+    let storage = context.storage()?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _signal = super::input::InterruptGuard::new(&cancelled)?;
+    let store = Store::load(&storage).map_err(|error| failure(error, &cancelled))?;
+    match action {
+        CalendarCmd::Events {
+            action: CalendarEventsCmd::Get { id, raw },
+        } => {
+            let item = store
+                .data
+                .resources
+                .iter()
+                .find(|item| item.id == id)
+                .ok_or_else(|| {
+                    OperationError::new(ErrorCode::NotFound, "Calendar event was not found")
+                })?;
+            let (mut data, warning) = resource(item);
+            data["source"] = json!(item.source);
+            data["revision"] = json!(store.source_revision());
+            let mut output = Output::new(
+                data,
+                if raw {
+                    item.source.clone()
+                } else {
+                    format!("{}\t{}\n{}", item.id, store.source_revision(), item.source)
+                },
+            )?;
+            output.warnings.extend(warning);
+            Ok(output)
+        }
+        CalendarCmd::Events {
+            action: CalendarEventsCmd::List { deleted, page },
+        } => {
+            let mut resources: Vec<_> = store
+                .data
+                .resources
+                .iter()
+                .filter(|item| deleted || !item.deleted)
+                .collect();
+            resources.sort_by(|left, right| left.id.cmp(&right.id));
+            let mut warnings = Vec::new();
+            let items = resources
+                .into_iter()
+                .map(|item| {
+                    let (data, warning) = resource(item);
+                    warnings.extend(warning);
+                    data
+                })
+                .collect();
+            collection(&store, items, &page, warnings)
+        }
+        CalendarCmd::Collections { page } => {
+            let mut collections: Vec<_> = store.data.collections.iter().map(|item|
+                json!({"url": item.url, "name": item.name, "account": item.account, "writable": item.writable})
+            ).collect();
+            collections.sort_by(|left, right| left["url"].as_str().cmp(&right["url"].as_str()));
+            collection(&store, collections, &page, Vec::new())
+        }
+        CalendarCmd::Conflicts {
+            action: CalendarConflictsCmd::List { page },
+        } => {
+            let mut resources: Vec<_> = store
+                .data
+                .resources
+                .iter()
+                .filter(|item| item.conflict.is_some())
+                .collect();
+            resources.sort_by(|left, right| left.id.cmp(&right.id));
+            let items = resources.into_iter().map(|item| json!({"id": item.id,
+                "deleted": item.deleted, "collection": item.collection,
+                "remote_deleted": item.conflict.as_ref().is_some_and(|conflict| conflict.remote.is_none()),
+            })).collect();
+            collection(&store, items, &page, Vec::new())
+        }
+        CalendarCmd::Occurrences { from, until, page } => {
+            ensure!(
+                until > from,
+                OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "--until must be later than --from; the end date is exclusive"
+                )
+            );
+            let (events, mut warnings) = store::expand_events(&store.data, from, until, &cancelled)
+                .map_err(|error| failure(error, &cancelled))?;
+            let links = match store::note_links_cancelled(&storage, &cancelled) {
+                Ok(mut links) => {
+                    for notes in links.values_mut() {
+                        notes.sort();
+                        notes.dedup();
+                    }
+                    Some(links)
+                }
+                Err(error) if cancelled.load(Ordering::Relaxed) => {
+                    return Err(failure(error, &cancelled));
+                }
+                Err(error) => {
+                    warnings.push(format!("Note associations unavailable: {error:#}"));
+                    None
+                }
+            };
+            let items = events.into_iter().map(|event| {
+                let start = event.start_utc.map_or_else(|| event.start.date().to_string(),
+                    |time| time.with_timezone(&chrono::Local).to_rfc3339());
+                let end = event.end_utc.map_or_else(|| event.end.date().to_string(),
+                    |time| time.with_timezone(&chrono::Local).to_rfc3339());
+                json!({"id": event.resource, "title": event.title, "start": start, "end": end,
+                    "start_utc": event.start_utc.map(|time| time.to_rfc3339()),
+                    "end_utc": event.end_utc.map(|time| time.to_rfc3339()),
+                    "all_day": event.all_day, "recurring": event.recurring,
+                    "location": event.location, "description": event.description,
+                    "linked_notes": links.as_ref().map(|links| links.get(&event.resource).cloned().unwrap_or_default()),
+                })
+            }).collect();
+            let mut output = collection(&store, items, &page, warnings)?;
+            output.data["from"] = json!(from.to_string());
+            output.data["until"] = json!(until.to_string());
+            Ok(output)
+        }
+    }
+}

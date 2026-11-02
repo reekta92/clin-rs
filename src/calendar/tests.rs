@@ -24,6 +24,58 @@ fn document(events: &str) -> String {
 }
 
 #[test]
+fn occurrence_ranges_are_half_open_and_timed_events_retain_instants() {
+    let source = document(
+        "BEGIN:VEVENT\r\nUID:range\r\nDTSTART;VALUE=DATE:20261001\r\nDTEND;VALUE=DATE:20261002\r\nEND:VEVENT\r\n",
+    );
+    assert!(
+        ical::occurrences(&source, "event", date("2026-10-02"), date("2026-10-03"))
+            .unwrap()
+            .is_empty()
+    );
+    let events =
+        ical::occurrences(&source, "event", date("2026-10-01"), date("2026-10-02")).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].start_utc.is_none());
+    let source = document(
+        "BEGIN:VEVENT\r\nUID:time\r\nDTSTART:20261002T120000Z\r\nDTEND:20261002T130000Z\r\nEND:VEVENT\r\n",
+    );
+    let events =
+        ical::occurrences(&source, "event", date("2026-10-01"), date("2026-10-04")).unwrap();
+    assert_eq!(
+        events[0].start_utc.unwrap().to_rfc3339(),
+        "2026-10-02T12:00:00+00:00"
+    );
+    assert_eq!(
+        events[0].end_utc.unwrap().to_rfc3339(),
+        "2026-10-02T13:00:00+00:00"
+    );
+}
+
+#[test]
+fn occurrence_totals_are_bounded_across_resources() {
+    let source = document(
+        "BEGIN:VEVENT\r\nUID:many\r\nDTSTART:20261001T120000Z\r\nDTEND:20261001T130000Z\r\nRRULE:FREQ=MINUTELY;COUNT=4000\r\nEND:VEVENT\r\n",
+    );
+    let data = store::Data {
+        resources: (0..3)
+            .map(|_| store::Resource::new(source.clone(), None))
+            .collect(),
+        ..store::Data::default()
+    };
+    let (events, warnings) = store::expand_events(
+        &data,
+        date("2026-10-01"),
+        date("2026-10-05"),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(events.len(), 10000);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("10000"));
+}
+
+#[test]
 fn asynchronous_events_share_the_editing_snapshot_until_reload() {
     let root = tempfile::tempdir().unwrap();
     let storage = storage(root.path());

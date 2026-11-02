@@ -49,6 +49,8 @@ pub(super) fn collection(
             item["path"]
                 .as_str()
                 .or_else(|| item["target"].as_str())
+                .or_else(|| item["id"].as_str())
+                .or_else(|| item["url"].as_str())
                 .unwrap_or("")
         )
         .expect("formatting into String");

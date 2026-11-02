@@ -115,6 +115,184 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn calendar_reads_are_headless_preserve_resources_and_use_bounded_half_open_ranges() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    assert_eq!(vault.json(&["calendar", "events", "list"])["total"], 0);
+    assert_eq!(vault.json(&["calendar", "collections"])["total"], 0);
+    assert_eq!(vault.json(&["calendar", "conflicts", "list"])["total"], 0);
+    assert_eq!(
+        vault.json(&[
+            "calendar",
+            "occurrences",
+            "--from",
+            "2026-10-01",
+            "--until",
+            "2026-11-01"
+        ])["total"],
+        0
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let id = "00000000-0000-4000-8000-000000000001";
+    let source = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:all-day\r\nSUMMARY:All day\r\nDTSTART;VALUE=DATE:20261001\r\nDTEND;VALUE=DATE:20261002\r\nRRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    let resource = serde_json::json!({"id": id, "source": source, "collection": null,
+        "remote": null, "deleted": false, "conflict": null});
+    fs::write(
+        vault.root.join(".clin/calendar.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1, "resources": [resource], "collections": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("linked.md"),
+        format!("---\ncalendar-events: ['{id}']\n---\nBody"),
+    )
+    .unwrap();
+    let before = snapshot(vault.directory.path());
+    let listed = vault.json(&["calendar", "events", "list"]);
+    assert_eq!(listed["items"][0]["id"], id);
+    assert_eq!(listed["items"][0]["event"]["title"], "All day");
+    assert_eq!(
+        vault.json(&["calendar", "events", "get", id])["source"],
+        source
+    );
+    let raw = vault.run(&["calendar", "events", "get", id, "--raw"]);
+    assert_eq!(raw.stdout, source.as_bytes());
+    let occurrences = vault.json(&[
+        "calendar",
+        "occurrences",
+        "--from",
+        "2026-10-02",
+        "--until",
+        "2026-10-03",
+    ]);
+    assert_eq!(occurrences["total"], 1);
+    assert_eq!(occurrences["items"][0]["start"], "2026-10-02");
+    assert_eq!(occurrences["items"][0]["end"], "2026-10-03");
+    assert_eq!(
+        occurrences["items"][0]["linked_notes"],
+        serde_json::json!(["linked.md"])
+    );
+    assert_eq!(occurrences["revision"], listed["revision"]);
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "occurrences",
+            "--from",
+            "2026-10-03",
+            "--until",
+            "2026-10-02",
+        ]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "calendar", "events", "get", "missing"]),
+        3,
+        "not_found",
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    vault.json(&["config", "set", "features.calendar", "--value", "false"]);
+    error(
+        vault.run(&["--json", "calendar", "events", "list"]),
+        6,
+        "feature_disabled",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn calendar_occurrences_report_dst_offsets_and_partial_expansion_without_rewriting() {
+    let vault = Vault::new();
+    let timed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dst\r\nSUMMARY:DST\r\nDTSTART:20261025T003000Z\r\nDTEND:20261025T023000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let limited = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:limited\r\nDTSTART:20261025T000000Z\r\nRRULE:FREQ=SECONDLY;COUNT=10000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let resources: Vec<_> = [timed, limited].iter().enumerate().map(|(index, source)| serde_json::json!({
+        "id": format!("00000000-0000-4000-8000-00000000000{}", index + 1),
+        "source": source, "collection": null, "remote": null, "deleted": false, "conflict": null,
+    })).collect();
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    fs::write(
+        vault.root.join(".clin/calendar.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1, "resources": resources, "collections": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = snapshot(vault.directory.path());
+    let output = vault
+        .command()
+        .env("TZ", "Europe/Berlin")
+        .args([
+            "--json",
+            "calendar",
+            "occurrences",
+            "--from",
+            "2026-10-25",
+            "--until",
+            "2026-10-26",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let failure: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure["error"]["code"], "partial_completion");
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["data"]["items"][0]["start"],
+        "2026-10-25T02:30:00+02:00"
+    );
+    assert_eq!(
+        result["data"]["items"][0]["end"],
+        "2026-10-25T03:30:00+01:00"
+    );
+    assert_eq!(
+        result["data"]["items"][0]["start_utc"],
+        "2026-10-25T00:30:00+00:00"
+    );
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn calendar_reads_reject_private_directory_aliases_and_unsupported_store_versions() {
+    use std::os::unix::fs::symlink;
+    let vault = Vault::new();
+    let outside = vault.directory.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("calendar.json"), "sensitive fixture").unwrap();
+    symlink(&outside, vault.root.join(".clin")).unwrap();
+    error(
+        vault.run(&["--json", "calendar", "events", "list"]),
+        2,
+        "invalid_input",
+    );
+    fs::remove_file(vault.root.join(".clin")).unwrap();
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    fs::write(
+        vault.root.join(".clin/calendar.json"),
+        r#"{"version":99,"resources":[],"collections":[]}"#,
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "calendar", "events", "list"]),
+        6,
+        "unsupported",
+    );
+    assert_eq!(
+        fs::read(outside.join("calendar.json")).unwrap(),
+        b"sensitive fixture"
+    );
+}
+
+#[test]
 fn bases_authoring_is_lossless_revision_checked_and_retains_unrelated_invalid_views() {
     let vault = Vault::new();
     let path = vault.root.join("board.base");

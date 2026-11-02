@@ -1,6 +1,7 @@
 mod attachments;
 mod bases;
 mod batch;
+mod calendar;
 mod configuration;
 pub(crate) mod context;
 pub(crate) mod execute;
@@ -96,6 +97,11 @@ pub enum Command {
     Bases {
         #[command(subcommand)]
         action: BasesCmd,
+    },
+    /// Inspect saved calendar resources and bounded occurrence ranges.
+    Calendar {
+        #[command(subcommand)]
+        action: CalendarCmd,
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
@@ -313,6 +319,58 @@ pub enum SubnotesCmd {
         mode: crate::search::MatchMode,
         #[command(flatten)]
         page: Pagination,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CalendarCmd {
+    Events {
+        #[command(subcommand)]
+        action: CalendarEventsCmd,
+    },
+    /// Expand saved event series in an explicit half-open local-date range.
+    Occurrences {
+        #[arg(long)]
+        from: chrono::NaiveDate,
+        #[arg(long)]
+        until: chrono::NaiveDate,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// List discovered calendar collections without contacting the server.
+    Collections {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// List saved synchronization conflicts without contacting the server.
+    Conflicts {
+        #[command(subcommand)]
+        action: CalendarConflictsCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CalendarConflictsCmd {
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CalendarEventsCmd {
+    List {
+        /// Include pending remote deletions.
+        #[arg(long)]
+        deleted: bool,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    Get {
+        id: String,
+        /// Write the saved iCalendar source without an envelope.
+        #[arg(long, conflicts_with = "json")]
+        raw: bool,
     },
 }
 
