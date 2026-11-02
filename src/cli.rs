@@ -1,3 +1,4 @@
+mod attachments;
 mod batch;
 mod configuration;
 pub(crate) mod context;
@@ -95,6 +96,11 @@ pub enum Command {
     Files {
         #[command(subcommand)]
         action: FilesCmd,
+    },
+    /// Copy and inspect files in the configured public attachment folder.
+    Attachments {
+        #[command(subcommand)]
+        action: AttachmentsCmd,
     },
     /// Manage public folders at exact vault-relative paths.
     Folders {
@@ -296,6 +302,17 @@ pub enum SubnotesCmd {
         #[command(flatten)]
         page: Pagination,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AttachmentsCmd {
+    /// List public files under image.attachments_subdir without creating it.
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Copy a local file using a generated non-overwriting filename.
+    Add { source: PathBuf },
 }
 
 #[derive(Subcommand, Debug)]

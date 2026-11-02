@@ -502,6 +502,7 @@ clin subnotes list/get/create/replace/delete Manage subnotes by parent path and 
 clin subnotes search QUERY         Search saved subnote titles and bodies
 clin tasks list/add/update/complete/reopen/delete Manage todo.txt by line and whole-file revision
 clin goals get/set/reset           Inspect daily progress, set targets, or reset with --yes
+clin attachments add/list         Copy local attachments or inspect the configured folder
 
 clin config path                  Print the config file path
 clin config get [KEY]             Read effective settings or one dotted key

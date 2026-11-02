@@ -17,7 +17,7 @@ fn not_found() -> anyhow::Error {
     OperationError::new(ErrorCode::NotFound, "Public file was not found.").into()
 }
 
-fn file_data(file: &crate::storage::metadata::FileMetadata) -> serde_json::Value {
+pub(super) fn file_data(file: &crate::storage::metadata::FileMetadata) -> serde_json::Value {
     let unix_time = |time: Option<std::time::SystemTime>| {
         time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_secs())
@@ -28,7 +28,7 @@ fn file_data(file: &crate::storage::metadata::FileMetadata) -> serde_json::Value
         "tags": file.tags, "links": file.links, "embeds": file.embeds})
 }
 
-fn collection(
+pub(super) fn collection(
     mut items: Vec<serde_json::Value>,
     page: &Pagination,
     warnings: Vec<String>,

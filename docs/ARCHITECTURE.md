@@ -14,6 +14,8 @@ Subnotes remain owned by `Storage` in the private, bounded binary database. Head
 
 `goals::record_saved_note` owns successful note-body accounting for TUI autosaves/external edits, CLI content writes, and task mutations. It merges positive word deltas and qualified note identities into strict local-state updates; cached UI totals cannot overwrite another session's progress. Unchanged bodies and disabled goals do not write state. Accounting failures are ancillary to the committed document, and headless local-state writes report a busy lock without waiting indefinitely.
 
+Attachment imports share `Storage`'s native document writer and permission-preserving, non-overwriting streamed copy. `SavedDataWriter` adds recovery gating for headless publication. Attachment discovery reuses the public vault scanner with a validated folder root, so unrelated vault branches are not scanned or reported as attachment errors.
+
 ---
 
 ## View State Machine

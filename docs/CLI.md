@@ -288,6 +288,19 @@ Links and backlinks reuse the vault metadata resolver, including relative paths,
 
 Outline uses the same Markdown parser and nodes as the TUI, including a synthetic title root. Each item carries its kind, depth, one-based body-relative line, and child indicator. The result includes the saved source revision. Collection commands accept `--limit` and `--offset`; public files and backlinks use path order, outbound links use target/kind order, and outline uses document order.
 
+## Attachments
+
+```sh
+clin attachments add /path/to/image.png --json
+clin attachments list --json --limit 100 --offset 0
+```
+
+Attachment commands use `image.attachments_subdir` in the selected vault and require the images feature to be enabled. Add reuses the TUI's attachment importer: it copies a regular local file, preserves source bytes and permissions, generates a timestamp/UUID filename while keeping the extension, and never overwrites an existing file. It returns the embedding `path` and canonical public `resolved_path`. The original file remains intact. Files are copied as attachments without image decoding or conversion; these commands do not insert a link into a note.
+
+List scans only the configured attachment folder and its descendants using the public-file metadata policy. A missing folder returns an empty result without creating it. Entries use deterministic path order and ordinary pagination; unavailable metadata produces partial results and warnings. Public folder aliases may resolve within the vault, but private or external aliases are rejected, and aliases inside the scanned tree are excluded.
+
+Attachment publication shares native writer coordination with the TUI; headless writes also honor pending recovery. Source validation precedes attachment-folder creation. A durability failure after publication reports `published: true` and the generated public `attachment_path` so callers can inspect the committed copy before retrying.
+
 ## Folders
 
 ```sh

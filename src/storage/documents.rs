@@ -142,6 +142,9 @@ pub struct SavedDataWriter<'a> {
 }
 
 impl SavedDataWriter<'_> {
+    pub fn import_attachment(&self, source: &Path, folder: &str) -> Result<String> {
+        self.storage.import_attachment_locked(source, folder)
+    }
     pub fn replace_subnotes(
         &self,
         parent_id: &str,

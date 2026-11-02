@@ -415,9 +415,23 @@ impl Storage {
     }
 
     pub fn import_attachment(&self, src: &Path, attachments_subdir: &str) -> Result<String> {
+        let _guard = self.write_guard()?;
+        self.import_attachment_locked(src, attachments_subdir)
+    }
+
+    fn import_attachment_locked(&self, src: &Path, attachments_subdir: &str) -> Result<String> {
         let relative = Self::validated_attachment_subdir(attachments_subdir)?;
         let dir = self.public_path(attachments_subdir)?;
-        fs::create_dir_all(&dir).context("failed to create attachments directory")?;
+        let source = src
+            .canonicalize()
+            .context("failed to resolve attachment source")?;
+        anyhow::ensure!(
+            fs::metadata(&source)?.is_file(),
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                "Attachment source must be a regular file."
+            )
+        );
 
         let ext = src
             .extension()
@@ -436,7 +450,19 @@ impl Storage {
             filename
         );
         let destination = self.document_path(&id)?;
-        crate::fsutil::atomic_copy(&src.canonicalize()?, &destination, false)
+        fs::create_dir_all(&dir).context("failed to create attachments directory")?;
+        crate::fsutil::atomic_copy(&source, &destination, false)
+            .map_err(|error| {
+                if let Some(failure) = error.downcast_ref::<OperationError>()
+                    && failure.code == ErrorCode::PartialCompletion
+                    && failure.details["published"] == true
+                {
+                    let mut failure = failure.clone();
+                    failure.details["attachment_path"] = serde_json::json!(id);
+                    return anyhow::Error::new(failure).context(error);
+                }
+                error
+            })
             .context("failed to copy attachment")?;
         Ok(id)
     }
@@ -451,14 +477,20 @@ impl Storage {
                 | std::path::Component::ParentDir
                 | std::path::Component::RootDir
                 | std::path::Component::Prefix(_) => {
-                    anyhow::bail!(
-                        "attachments_subdir must be a non-empty relative path of normal components"
-                    );
+                    return Err(OperationError::new(
+                        ErrorCode::InvalidInput,
+                        "attachments_subdir must be a non-empty relative path of normal components",
+                    )
+                    .into());
                 }
             }
         }
         if normalized.as_os_str().is_empty() {
-            anyhow::bail!("attachments_subdir must be a non-empty relative path");
+            return Err(OperationError::new(
+                ErrorCode::InvalidInput,
+                "attachments_subdir must be a non-empty relative path",
+            )
+            .into());
         }
         Ok(normalized)
     }
@@ -553,7 +585,38 @@ impl Storage {
         self.scan_vault_with_policy(VaultScanPolicy::PublicFiles)
     }
 
+    pub(crate) fn scan_public_folder(&self, folder: &str) -> Result<VaultScan> {
+        let root = self.public_path(folder)?;
+        match fs::metadata(&root) {
+            Ok(metadata) => anyhow::ensure!(
+                metadata.is_dir(),
+                OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "Public folder must be a directory."
+                )
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(VaultScan {
+                    files: Vec::new(),
+                    folders: Vec::new(),
+                    complete: true,
+                    warnings: Vec::new(),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.scan_vault_with_policy_from(VaultScanPolicy::PublicFiles, &root)
+    }
+
     fn scan_vault_with_policy(&self, policy: VaultScanPolicy) -> Result<VaultScan> {
+        self.scan_vault_with_policy_from(policy, &self.notes_dir)
+    }
+
+    fn scan_vault_with_policy_from(
+        &self,
+        policy: VaultScanPolicy,
+        root: &Path,
+    ) -> Result<VaultScan> {
         let public_dataset = matches!(policy, VaultScanPolicy::PublicFiles);
         let (include_hidden, include_all_files) = match policy {
             VaultScanPolicy::Notes {
@@ -567,19 +630,19 @@ impl Storage {
         let mut warnings = Vec::new();
         let mut complete = true;
 
-        let root_entries = match fs::read_dir(&self.notes_dir) {
+        let root_entries = match fs::read_dir(root) {
             Ok(e) => e,
             Err(err) => {
                 return Err(anyhow::anyhow!(
                     "failed reading notes directory {}: {}",
-                    self.notes_dir.display(),
+                    root.display(),
                     err
                 ));
             }
         };
         drop(root_entries);
 
-        let mut pending_dirs = vec![(self.notes_dir.clone(), String::new())];
+        let mut pending_dirs = vec![(root.to_owned(), String::new())];
 
         while let Some((dir_path, _rel_dir)) = pending_dirs.pop() {
             let entries = match fs::read_dir(&dir_path) {

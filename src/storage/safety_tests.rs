@@ -127,6 +127,36 @@ fn attachment_paths_stay_in_the_public_vault() -> Result<()> {
 }
 
 #[test]
+fn attachment_publication_shares_the_writer_and_preflights_missing_sources() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    assert!(
+        storage
+            .import_attachment(&root.path().join("missing"), "absent")
+            .is_err()
+    );
+    assert!(!root.path().join("absent").exists());
+    assert!(storage.import_attachment(root.path(), "absent").is_err());
+    assert!(!root.path().join("absent").exists());
+    let source = root.path().join("input.bin");
+    fs::write(&source, [0, 255, 1])?;
+    let writer = storage.saved_data_writer()?;
+    let error = storage
+        .import_attachment(&source, "attachments")
+        .unwrap_err();
+    assert_eq!(crate::operation::error_code(&error), ErrorCode::Busy);
+    let id = writer.import_attachment(&source, "attachments")?;
+    assert_eq!(
+        fs::read(storage.resolve_attachment(&id).unwrap())?,
+        [0, 255, 1]
+    );
+    assert_eq!(storage.scan_public_folder("attachments")?.files.len(), 1);
+    assert_eq!(storage.scan_public_folder("absent")?.files.len(), 0);
+    assert!(!root.path().join("absent").exists());
+    Ok(())
+}
+
+#[test]
 fn stale_subnote_edits_cannot_replace_another_windows_save() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut storage = fixture(root.path());

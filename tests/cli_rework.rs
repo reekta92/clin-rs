@@ -115,6 +115,147 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn attachments_copy_exact_bytes_without_overwrites_and_list_only_the_configured_folder() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    assert_eq!(
+        vault.json(&["attachments", "list"])["items"],
+        serde_json::json!([])
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    fs::write(vault.root.join("unrelated.md"), [0xff]).unwrap();
+    let source = vault.directory.path().join("sample.png");
+    fs::write(&source, [0, 255, 42]).unwrap();
+    let source = source.to_str().unwrap();
+    let first = vault.json(&["attachments", "add", source]);
+    let second = vault.json(&["attachments", "add", source]);
+    assert_eq!(first["persisted"], true);
+    assert_eq!(first["path"], first["resolved_path"]);
+    assert_ne!(first["path"], second["path"]);
+    for result in [&first, &second] {
+        let path = result["path"].as_str().unwrap();
+        assert!(path.starts_with("attachments/") && path.ends_with(".png"));
+        assert_eq!(fs::read(vault.root.join(path)).unwrap(), [0, 255, 42]);
+    }
+    assert_eq!(fs::read(source).unwrap(), [0, 255, 42]);
+    let before = snapshot(vault.directory.path());
+    let listed = vault.json(&["attachments", "list", "--limit", "1"]);
+    assert_eq!(listed["total"], 2);
+    assert_eq!(listed["next_offset"], 1);
+    assert_eq!(listed["items"][0]["size_bytes"], 3);
+    assert_eq!(snapshot(vault.directory.path()), before);
+    vault.json(&[
+        "config",
+        "set",
+        "image.attachments_subdir",
+        "--value",
+        "\"media/nested\"",
+    ]);
+    assert_eq!(vault.json(&["attachments", "list"])["total"], 0);
+    assert!(!vault.root.join("media").exists());
+    let copied = vault.json(&["attachments", "add", source]);
+    assert!(
+        copied["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("media/nested/")
+    );
+    assert_eq!(vault.json(&["attachments", "list"])["total"], 1);
+}
+
+#[test]
+fn attachments_reject_missing_sources_disabled_features_and_pending_recovery() {
+    let vault = Vault::new();
+    let missing = vault.directory.path().join("missing.bin");
+    error(
+        vault.run(&["--json", "attachments", "add", missing.to_str().unwrap()]),
+        3,
+        "not_found",
+    );
+    assert!(!vault.root.join("attachments").exists());
+    let source = vault.directory.path().join("source.bin");
+    fs::write(&source, "retain").unwrap();
+    let source = source.to_str().unwrap();
+    vault.json(&["config", "set", "features.images", "--value", "false"]);
+    error(
+        vault.run(&["--json", "attachments", "add", source]),
+        6,
+        "feature_disabled",
+    );
+    vault.json(&["config", "set", "features.images", "--value", "true"]);
+    fs::create_dir(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "attachments", "add", source]),
+        5,
+        "recovery_required",
+    );
+    assert_eq!(vault.json(&["attachments", "list"])["total"], 0);
+    assert!(!vault.root.join("attachments").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn attachments_preserve_permissions_and_reject_private_or_external_folder_aliases() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let vault = Vault::new();
+    let source = vault.directory.path().join("source.bin");
+    fs::write(&source, "retained bytes").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).unwrap();
+    let copied = vault.json(&["attachments", "add", source.to_str().unwrap()]);
+    assert_eq!(
+        fs::metadata(vault.root.join(copied["path"].as_str().unwrap()))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o640
+    );
+    symlink("attachments", vault.root.join("alias")).unwrap();
+    vault.json(&[
+        "config",
+        "set",
+        "image.attachments_subdir",
+        "--value",
+        "\"alias\"",
+    ]);
+    let copied = vault.json(&["attachments", "add", source.to_str().unwrap()]);
+    assert!(copied["path"].as_str().unwrap().starts_with("alias/"));
+    assert!(
+        copied["resolved_path"]
+            .as_str()
+            .unwrap()
+            .starts_with("attachments/")
+    );
+    assert_eq!(vault.json(&["attachments", "list"])["total"], 2);
+    symlink(vault.directory.path(), vault.root.join("escape")).unwrap();
+    for folder in ["escape", ".clin"] {
+        vault.json(&[
+            "config",
+            "set",
+            "image.attachments_subdir",
+            "--value",
+            &format!("\"{folder}\""),
+        ]);
+        error(
+            vault.run(&["--json", "attachments", "add", source.to_str().unwrap()]),
+            2,
+            "invalid_input",
+        );
+        error(
+            vault.run(&["--json", "attachments", "list"]),
+            2,
+            "invalid_input",
+        );
+    }
+    assert_eq!(fs::read(source).unwrap(), b"retained bytes");
+}
+
+#[test]
 fn subnotes_roundtrip_uses_parent_revisions_and_preserves_noop_bytes() {
     let vault = Vault::new();
     fs::write(vault.root.join("a.md"), "parent bytes").unwrap();
