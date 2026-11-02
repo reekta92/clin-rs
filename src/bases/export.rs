@@ -3,6 +3,14 @@
 use super::{query::QueryResult, value::Value};
 use anyhow::{Context, Result, bail};
 const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+fn spreadsheet_text(text: String) -> String {
+    // CSV quoting does not stop spreadsheet formula execution on untrusted text.
+    if text.trim_start().starts_with(['=', '+', '-', '@']) {
+        format!("'{text}")
+    } else {
+        text
+    }
+}
 fn cell(value: Option<&Value>, spreadsheet: bool) -> String {
     let Some(value) = value else {
         return String::new();
@@ -11,12 +19,8 @@ fn cell(value: Option<&Value>, spreadsheet: bool) -> String {
         return String::new();
     }
     let text = value.to_text().display();
-    // CSV quoting does not stop spreadsheet formula execution on untrusted text.
-    if spreadsheet
-        && !matches!(value, Value::Number(_) | Value::Boolean(_))
-        && text.trim_start().starts_with(['=', '+', '-', '@'])
-    {
-        format!("'{text}")
+    if spreadsheet && !matches!(value, Value::Number(_) | Value::Boolean(_)) {
+        spreadsheet_text(text)
     } else {
         text
     }
@@ -43,6 +47,9 @@ pub fn export(columns: &[String], result: &QueryResult, markdown: bool) -> Resul
                 .collect::<Vec<_>>()
                 .join(" | ")
         );
+        if output.len() > MAX_EXPORT_BYTES {
+            bail!("export exceeds 16 MiB safety limit; no file created");
+        }
         for row in &result.rows {
             output.push_str(&format!(
                 "| {} |\n",
@@ -59,7 +66,11 @@ pub fn export(columns: &[String], result: &QueryResult, markdown: bool) -> Resul
         Ok(output)
     } else {
         let mut writer = csv::WriterBuilder::new().from_writer(Vec::new());
-        writer.write_record(columns)?;
+        writer.write_record(columns.iter().cloned().map(spreadsheet_text))?;
+        writer.flush()?;
+        if writer.get_ref().len() > MAX_EXPORT_BYTES {
+            bail!("export exceeds 16 MiB safety limit; no file created");
+        }
         for row in &result.rows {
             writer.write_record(
                 columns
@@ -79,6 +90,20 @@ pub fn export(columns: &[String], result: &QueryResult, markdown: bool) -> Resul
 mod tests {
     use super::*;
     use crate::bases::query::Row;
+    #[test]
+    fn header_only_exports_enforce_the_shared_size_budget() {
+        let result = QueryResult {
+            rows: Vec::new(),
+            groups: Vec::new(),
+            summaries: std::collections::BTreeMap::new(),
+            matched: 0,
+            diagnostics: Vec::new(),
+        };
+        for (markdown, character) in [(false, '"'), (true, '|')] {
+            let columns = vec![character.to_string().repeat(MAX_EXPORT_BYTES / 2)];
+            assert!(export(&columns, &result, markdown).is_err());
+        }
+    }
     #[test]
     fn csv_and_markdown_quote_untrusted_public_values_without_executing_them() {
         let result = QueryResult {
@@ -107,5 +132,12 @@ mod tests {
         let md = export(&columns, &result, true).unwrap();
         assert!(md.contains("\\| &lt;script&gt;"));
         assert!(!md.contains("<script>"));
+        let columns = vec!["=header()".into(), "\t@header".into()];
+        let output = export(&columns, &result, false).unwrap();
+        let mut reader = csv::Reader::from_reader(output.as_bytes());
+        assert_eq!(
+            reader.headers().unwrap(),
+            &csv::StringRecord::from(vec!["'=header()", "'\t@header"])
+        );
     }
 }
