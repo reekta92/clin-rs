@@ -625,17 +625,37 @@ impl App {
         }
     }
 
-    pub fn save_goals_progress(
-        &self,
-        progress: &crate::goals::DailyProgress,
-    ) -> anyhow::Result<()> {
-        let state_path = self.local_state_path()?;
-        let progress = progress.clone();
-        crate::local_state::LocalState::update(&state_path, |state| {
-            state.goals = progress;
-            Ok(())
-        })?;
-        Ok(())
+    pub(crate) fn record_saved_note_goals(
+        &mut self,
+        before: Option<&crate::storage::documents::DocumentSnapshot>,
+        after: &crate::storage::documents::DocumentSnapshot,
+    ) {
+        self.check_and_reload_config();
+        if !self.config.features.goals.is_enabled() {
+            return;
+        }
+        let result = self.local_state_path().and_then(|path| {
+            crate::goals::record_saved_note(
+                &path,
+                &self.storage.data_dir,
+                after.id(),
+                before
+                    .filter(|snapshot| snapshot.exists())
+                    .map(|snapshot| snapshot.source()),
+                after.source(),
+            )
+        });
+        match result {
+            Ok(Some(progress)) => self.goals_progress = progress,
+            Ok(None) => {}
+            Err(error) => {
+                let message =
+                    format!("Note saved; goals progress could not be recorded: {error:#}");
+                self.set_temporary_status(&message);
+                self.messages
+                    .push(message, crate::app::messages::MessageSeverity::Warning);
+            }
+        }
     }
 
     pub fn get_current_goals_progress(&mut self) -> &mut crate::goals::DailyProgress {

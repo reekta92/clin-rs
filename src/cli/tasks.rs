@@ -34,6 +34,8 @@ fn list(document: &TaskDocument, page: Pagination) -> Result<Output> {
 }
 
 fn publish(
+    context: &CommandContext,
+    storage: &crate::storage::Storage,
     writer: &SavedDataWriter<'_>,
     document: &TaskDocument,
     source: &str,
@@ -45,7 +47,18 @@ fn publish(
         "changed": !document.baseline.exists() || source != document.baseline.source(), "persisted": true}),
         format!("{PATH}\t{line}\t{revision}\n"),
     )?;
-    output.after_publication(document.publish(writer, source))
+    let output = output.after_publication(document.publish(writer, source))?;
+    super::goals::record_saved(
+        context,
+        storage,
+        PATH,
+        document
+            .baseline
+            .exists()
+            .then(|| document.baseline.source()),
+        source,
+        output,
+    )
 }
 
 pub(super) fn run(context: &CommandContext, action: TasksCmd) -> Result<Output> {
@@ -65,7 +78,7 @@ pub(super) fn run(context: &CommandContext, action: TasksCmd) -> Result<Output> 
                 document.baseline.check_revision(&expected)?;
             }
             let (source, line) = document.append(&input)?;
-            return publish(&writer, &document, &source, line);
+            return publish(context, &storage, &writer, &document, &source, line);
         }
         TasksCmd::Update { target, content } => {
             (target, TaskChange::Update(content.read_required()?))
@@ -91,5 +104,12 @@ pub(super) fn run(context: &CommandContext, action: TasksCmd) -> Result<Output> 
     );
     document.baseline.check_revision(&target.if_match)?;
     let source = document.edit(target.line as usize, change)?;
-    publish(&writer, &document, &source, target.line as usize)
+    publish(
+        context,
+        &storage,
+        &writer,
+        &document,
+        &source,
+        target.line as usize,
+    )
 }

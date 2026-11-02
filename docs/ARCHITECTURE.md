@@ -12,6 +12,8 @@ Subnotes remain owned by `Storage` in the private, bounded binary database. Head
 
 `todo::document` owns lossless `todo.txt` line edits and reuses `markdown::todotxt` parsing. CLI task targets combine a physical line number and whole-file revision. Publication uses ordinary document snapshots and `SavedDataWriter`; the existing TUI widget keeps its display filter. Shared output handling retains committed result details when publication succeeds but durability finalization fails.
 
+`goals::record_saved_note` owns successful note-body accounting for TUI autosaves/external edits, CLI content writes, and task mutations. It merges positive word deltas and qualified note identities into strict local-state updates; cached UI totals cannot overwrite another session's progress. Unchanged bodies and disabled goals do not write state. Accounting failures are ancillary to the committed document, and headless local-state writes report a busy lock without waiting indefinitely.
+
 ---
 
 ## View State Machine

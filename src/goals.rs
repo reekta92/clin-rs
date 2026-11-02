@@ -9,6 +9,7 @@ use ratatui::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// A qualified note identity scoped to a vault.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
@@ -22,6 +23,57 @@ pub struct DailyProgress {
     pub date: String, // "YYYY-MM-DD"
     pub words_written: usize,
     pub notes_modified: BTreeSet<TrackedNote>,
+}
+
+impl DailyProgress {
+    #[must_use]
+    pub fn for_date(&self, date: &str) -> Self {
+        if self.date == date {
+            self.clone()
+        } else {
+            Self {
+                date: date.to_owned(),
+                ..Self::default()
+            }
+        }
+    }
+}
+
+/// Merge only a successful note body's change; publication and feature gating belong to callers.
+pub(crate) fn record_saved_note(
+    state_path: &Path,
+    vault: &Path,
+    id: &str,
+    before: Option<&str>,
+    after: &str,
+) -> anyhow::Result<Option<DailyProgress>> {
+    if !Path::new(id)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "md" | "txt"))
+    {
+        return Ok(None);
+    }
+    let before = before.map(|source| crate::frontmatter::parse(source).1);
+    let body = crate::frontmatter::parse(after).1;
+    if before == Some(body) {
+        return Ok(None);
+    }
+    let added = count_words(body).saturating_sub(count_words(before.unwrap_or("")));
+    let today = chrono::Local::now().date_naive().to_string();
+    let vault = crate::local_state::vault_identity_path(vault)?
+        .to_string_lossy()
+        .into_owned();
+    let saved = crate::local_state::LocalState::update_strict(state_path, |state| {
+        state.goals = state.goals.for_date(&today);
+        state.goals.words_written = state.goals.words_written.saturating_add(added);
+        state.goals.notes_modified.insert(TrackedNote {
+            vault,
+            note_id: id.to_owned(),
+        });
+        Ok(())
+    })?;
+    Ok(Some(saved.goals))
 }
 
 pub fn count_words(text: &str) -> usize {
@@ -42,7 +94,7 @@ fn make_progress_bar(
     }
 
     let pct = {
-        let p = (current * 100) / target;
+        let p = (current as u128 * 100) / target as u128;
         p.min(100)
     };
 
@@ -90,8 +142,8 @@ fn make_progress_bar(
             }
         } else {
             let filled_chars = {
-                let f = (current * bar_width) / target;
-                f.min(bar_width)
+                let f = (current as u128 * bar_width as u128) / target as u128;
+                f.min(bar_width as u128) as usize
             };
             let empty_chars = bar_width.saturating_sub(filled_chars);
 
@@ -206,6 +258,112 @@ pub fn draw_goals_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_bars_accept_large_automation_targets_and_totals() {
+        let theme = AppThemeColors::default();
+        for current in [usize::MAX, usize::MAX / 2] {
+            let bar = make_progress_bar(current, usize::MAX, 20, &theme);
+            assert_eq!(
+                bar.spans.last().unwrap().content.trim(),
+                if current == usize::MAX { "100%" } else { "49%" }
+            );
+        }
+    }
+
+    #[test]
+    fn saved_note_accounting_merges_deltas_and_preserves_unrelated_state() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.json");
+        let first_vault = root.path().join("first");
+        let second_vault = root.path().join("second");
+        std::fs::create_dir(&first_vault).unwrap();
+        std::fs::create_dir(&second_vault).unwrap();
+        crate::local_state::LocalState::update_strict(&path, |state| {
+            state.command_usage.insert(
+                "note.new".into(),
+                crate::local_state::CommandUsage {
+                    count: 7,
+                    last_used: 1,
+                },
+            );
+            state.goals.date = "2000-01-01".into();
+            state.goals.words_written = 100;
+            Ok(())
+        })
+        .unwrap();
+        let first = record_saved_note(
+            &path,
+            &first_vault,
+            "a.md",
+            None,
+            "---\ntitle: Metadata words excluded\n---\none two",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.words_written, 2);
+        record_saved_note(&path, &second_vault, "a.md", None, "three").unwrap();
+        record_saved_note(&path, &first_vault, "a.md", Some("one two"), "one").unwrap();
+        let saved = record_saved_note(&path, &first_vault, "a.md", Some("one"), "one two three")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.words_written, 5);
+        assert_eq!(saved.notes_modified.len(), 2);
+        assert_eq!(
+            crate::local_state::LocalState::read_existing(&path)
+                .unwrap()
+                .command_usage["note.new"]
+                .count,
+            7
+        );
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            record_saved_note(
+                &path,
+                &first_vault,
+                "a.md",
+                Some("same"),
+                "---\ntitle: Changed\n---\nsame"
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            record_saved_note(&path, &first_vault, "a.base", None, "visual source")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn saved_note_accounting_retains_corrupt_or_busy_state_without_hanging() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.json");
+        let missing = root.path().join("missing/state.json");
+        assert!(
+            record_saved_note(&missing, root.path(), "a.md", Some("same"), "same")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!missing.parent().unwrap().exists());
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert!(record_saved_note(&path, root.path(), "a.md", None, "body").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"corrupt");
+        std::fs::remove_file(&path).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path.with_extension("json.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let error = record_saved_note(&path, root.path(), "a.md", None, "body").unwrap_err();
+        assert_eq!(
+            crate::operation::error_code(&error),
+            crate::operation::ErrorCode::Busy
+        );
+        assert!(!path.exists());
+    }
 
     #[test]
     fn test_count_words() {

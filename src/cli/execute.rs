@@ -83,6 +83,9 @@ fn execute(cli: Cli) -> Result<()> {
     if let Some(Command::Tasks { action }) = cli.command {
         return super::tasks::run(&context, action)?.write(cli.json);
     }
+    if let Some(Command::Goals { action }) = cli.command {
+        return super::goals::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Vaults { action }) = cli.command {
         return super::vaults::run(&context, action)?.write(cli.json);
     }
@@ -127,6 +130,7 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("notes ")
                     || path.starts_with("subnotes ")
                     || path.starts_with("tasks ")
+                    || path.starts_with("goals ")
                     || path.starts_with("config ")
                     || path.starts_with("keybinds ")
                     || path.starts_with("storage ")

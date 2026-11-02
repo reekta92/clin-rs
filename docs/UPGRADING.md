@@ -63,6 +63,24 @@ Ordinary title/body saves retain the existing filename. New notes still derive a
 
 The notes list shows filenames without their extensions, including numbered suffixes such as `test (2)`. Creation and rename prompts preview the resulting filename. Rename in the notes list changes the filename; edit Title in the editor to change the frontmatter title.
 
+## Daily goals and automation
+
+When goals are enabled, headless note content writes and task mutations now use
+the same successful-save accounting as TUI autosaves and external note editing.
+Progress is global across vaults, with qualified note identities. Unchanged bodies,
+metadata-only edits, failed writes, and disabled goals do not count. State updates
+merge deltas instead of replacing another session's cached totals.
+
+If progress recording fails after publication, the saved document remains intact.
+CLI status 7 includes the committed result and an ancillary goals error. An
+unchanged retry does not repair an accounting failure; do not repeat an append or
+creation just to change progress. `goals reset --yes` clears the current day's
+global progress, including other vaults, while retaining targets and other state.
+
+The public `App::save_goals_progress` total-replacement method is removed. Internal
+save callers use guarded committed-change accounting; automation should use the
+`goals get/set/reset` commands. See [CLI automation](CLI.md) for the complete contract.
+
 ## Frontmatter editing and recovery
 
 F7 opens a hidden-by-default properties region above Body for Markdown/text notes. Set `[editor] frontmatter_mode = "raw_yaml"` for raw editing in the same region. `[notes.frontmatter]` controls automatic managed output; disabled fields are retained and explicit edits/removals win for that save. `original_ext` is accepted as a compatibility no-op and existing extension metadata is preserved.

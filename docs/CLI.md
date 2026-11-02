@@ -236,6 +236,23 @@ Complete preserves priority, creation date, description, and metadata, adding an
 
 Edits preserve unrelated bytes, BOMs, existing line terminators, and permissions. Task files use the ordinary 16 MiB bounded document owner, native writer coordination, source baseline checks, and recovery gating. Symlink aliases, malformed UTF-8, read-only publication, and stale revisions fail without replacing current bytes. A publication followed by a durability failure includes `published: true` and the committed result. Task commands do not require the optional TUI widget to be visible.
 
+## Goals
+
+```sh
+clin goals get --json
+clin goals set --words 750 --notes 4
+clin goals set --words 0
+clin goals reset --yes
+```
+
+Get returns the effective targets, whether goals are enabled, today's progress, the local state path, and `scope: "application"`. Daily progress is global across vaults; edited-note identities include both the canonical vault and note path. Get never creates state or requires a vault. If the stored progress belongs to another day, today's empty progress is returned in memory. Invalid or unsupported state fails without quarantine or replacement.
+
+Set requires at least one target, updates only the supplied targets through coordinated configuration publication, and preserves unrelated settings and comments. Zero disables that target. Reset requires `--yes` and clears today's global progress while retaining unrelated local state and configured targets. Set and reset require the goals feature to be enabled; get remains available when it is disabled. Targets can also be managed through ordinary configuration commands.
+
+TUI note autosaves/external edits, CLI note create/replace/append/external edits, and task mutations share successful-save accounting. New notes and changed bodies are recorded once after publication. Positive net word additions increase the total; deleting words does not decrease it. Unchanged bodies, title/property/tag-only changes, failed publications, and disabled goals do not record progress. Template, subnote, and visual-source edits do not count as ordinary note body saves. State updates merge deltas under the native state lock, preserving another session's totals and unrelated state. A busy state lock reports an ancillary failure instead of blocking automation indefinitely.
+
+A progress-recording failure after a document save produces status 7 with the document's committed path, revision, and `persisted: true`, plus `goals_recorded`, `goals_error`, and a warning. If the state bytes were published before durability finalization failed, `goals_recorded` is true; otherwise it is false. The document remains saved. Do not repeat an append or creation to repair progress: those operations would create another content change. An unchanged retry does not retroactively record a previously failed accounting update.
+
 ## Properties, tags, and pinning
 
 Property mutation applies to Markdown and validates declared property types. Values supplied through `--value` are JSON, including quoted JSON strings.

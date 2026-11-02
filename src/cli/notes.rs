@@ -322,7 +322,14 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             let snapshot = writer.create_document(&path, &content)?;
             let mut output = changed(&snapshot, true)?;
             output.warnings = warnings;
-            Ok(output)
+            super::goals::record_saved(
+                context,
+                &storage,
+                snapshot.id(),
+                None,
+                snapshot.source(),
+                output,
+            )
         }
         NotesCmd::Replace {
             path,
@@ -343,7 +350,14 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             };
             validate_source(&storage, &updated)?;
             let snapshot = writer.save_document(&baseline, &updated)?;
-            changed(&snapshot, updated != baseline.source())
+            super::goals::record_saved(
+                context,
+                &storage,
+                snapshot.id(),
+                Some(baseline.source()),
+                snapshot.source(),
+                changed(&snapshot, updated != baseline.source())?,
+            )
         }
         NotesCmd::Append {
             path,
@@ -362,7 +376,14 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             let updated = frame.with_yaml_and_body(frame.yaml(), &body);
             validate_source(&storage, &updated)?;
             let snapshot = writer.save_document(&baseline, &updated)?;
-            changed(&snapshot, updated != baseline.source())
+            super::goals::record_saved(
+                context,
+                &storage,
+                snapshot.id(),
+                Some(baseline.source()),
+                snapshot.source(),
+                changed(&snapshot, updated != baseline.source())?,
+            )
         }
         NotesCmd::Rename { path, destination }
         | NotesCmd::Move { path, destination }
@@ -561,6 +582,13 @@ fn edit(context: &CommandContext, storage: &Storage, path: &str) -> Result<Outpu
         validate_source(storage, &source)?;
         let writer = storage.saved_data_writer()?;
         let saved = writer.save_document(&baseline, &source)?;
-        changed(&saved, saved.source() != baseline.source())
+        super::goals::record_saved(
+            context,
+            storage,
+            saved.id(),
+            Some(baseline.source()),
+            saved.source(),
+            changed(&saved, saved.source() != baseline.source())?,
+        )
     })
 }

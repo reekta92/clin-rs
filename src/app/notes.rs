@@ -711,13 +711,6 @@ impl App {
                 Ok(status) if status.success() => {
                     if let Ok(new_content) = std::fs::read_to_string(&temp_file_path) {
                         if new_content != note.content {
-                            let before_words = crate::goals::count_words(&note.content);
-                            let after_words = crate::goals::count_words(&new_content);
-                            let mut diff = 0;
-                            if after_words > before_words {
-                                diff = after_words - before_words;
-                            }
-
                             let updated_note = Note {
                                 baseline: note.baseline.clone(),
                                 title: note.title,
@@ -725,44 +718,34 @@ impl App {
                                 updated_at: now_unix_secs(),
                                 tags: note.tags,
                             };
-                            if let Err(e) = self.storage.save_note(note_id, &updated_note) {
-                                let recovery =
-                                    self.retain_external_editor_input(note_id, updated_note);
-                                let detail = match recovery {
-                                    Ok(()) => "Edits retained in the editor and recovery storage"
-                                        .to_owned(),
-                                    Err(error) => format!(
-                                        "Recovery failed: {error:#}. Edits retained at {}",
-                                        secret.persist().display()
-                                    ),
-                                };
-                                let message = format!("Failed to save note: {e}. {detail}");
-                                self.set_temporary_status(&message);
-                                self.messages
-                                    .push(message, crate::app::messages::MessageSeverity::Warning);
-                            } else {
-                                self.set_temporary_status_static("Note saved");
-                                self.refresh_note_single(None, note_id);
-
-                                let vault_identity =
-                                    crate::local_state::vault_identity_path(&self.storage.data_dir)
-                                        .map(|p| p.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|_| {
-                                            self.storage.data_dir.to_string_lossy().into_owned()
-                                        });
-                                let progress = {
-                                    let progress = self.get_current_goals_progress();
-                                    progress.words_written += diff;
-                                    progress.notes_modified.insert(crate::goals::TrackedNote {
-                                        vault: vault_identity,
-                                        note_id: note_id.to_string(),
-                                    });
-                                    progress.clone()
-                                };
-                                if let Err(error) = self.save_goals_progress(&progress) {
-                                    self.set_temporary_status(&format!(
-                                        "Failed to save local state: {error}"
-                                    ));
+                            match self.storage.save_note_snapshot(note_id, &updated_note) {
+                                Err(e) => {
+                                    let recovery =
+                                        self.retain_external_editor_input(note_id, updated_note);
+                                    let detail = match recovery {
+                                        Ok(()) => {
+                                            "Edits retained in the editor and recovery storage"
+                                                .to_owned()
+                                        }
+                                        Err(error) => format!(
+                                            "Recovery failed: {error:#}. Edits retained at {}",
+                                            secret.persist().display()
+                                        ),
+                                    };
+                                    let message = format!("Failed to save note: {e}. {detail}");
+                                    self.set_temporary_status(&message);
+                                    self.messages.push(
+                                        message,
+                                        crate::app::messages::MessageSeverity::Warning,
+                                    );
+                                }
+                                Ok(snapshot) => {
+                                    self.set_temporary_status_static("Note saved");
+                                    self.refresh_note_single(None, note_id);
+                                    self.record_saved_note_goals(
+                                        updated_note.baseline.as_ref(),
+                                        &snapshot,
+                                    );
                                 }
                             }
                         } else {

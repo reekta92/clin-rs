@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+const TEST_CONFIG: &str = "# keep config unchanged\n[features]\ngoals = false\n";
+
 struct Vault {
     directory: tempfile::TempDir,
     root: PathBuf,
@@ -19,7 +21,7 @@ impl Vault {
         let config = directory.path().join("config.toml");
         fs::create_dir(&root).unwrap();
         fs::create_dir(directory.path().join("tmp")).unwrap();
-        fs::write(&config, "# keep config unchanged\n").unwrap();
+        fs::write(&config, TEST_CONFIG).unwrap();
         Self {
             directory,
             root,
@@ -784,6 +786,201 @@ fn tasks_preserve_permissions_and_reject_aliases_and_invalid_utf8() {
     assert_eq!(fs::read(target).unwrap(), [0xff]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn goals_queries_and_targets_need_no_vault_and_reset_only_daily_progress() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    let initial = vault.json(&["goals", "get"]);
+    assert_eq!(initial["enabled"], false);
+    let path = PathBuf::from(initial["state_path"].as_str().unwrap());
+    assert!(path.starts_with(vault.directory.path()));
+    assert_eq!(snapshot(vault.directory.path()), before);
+    error(
+        vault.run(&["--json", "goals", "reset", "--yes"]),
+        6,
+        "feature_disabled",
+    );
+    vault.json(&["config", "set", "features.goals", "--value", "true"]);
+    fs::remove_dir(&vault.root).unwrap();
+    let set = vault.json(&["goals", "set", "--words", "750", "--notes", "4"]);
+    assert_eq!(set["targets"]["word_goal"], 750);
+    assert_eq!(set["targets"]["note_goal"], 4);
+    assert_eq!(
+        vault.json(&["goals", "set", "--words", "750"])["changed"],
+        false
+    );
+    assert!(
+        fs::read_to_string(&vault.config)
+            .unwrap()
+            .contains("# keep config unchanged")
+    );
+    assert!(!path.exists());
+    error(vault.run(&["--json", "goals", "reset"]), 2, "invalid_input");
+    vault.json(&["goals", "reset", "--yes"]);
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["goals"]["words_written"] = serde_json::json!(42);
+    state["command_usage"] = serde_json::json!({"note.new": {"count": 7, "last_used": 1}});
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(
+        vault.json(&["goals", "get"])["progress"]["words_written"],
+        42
+    );
+    vault.json(&["goals", "reset", "--yes"]);
+    let state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["goals"]["words_written"], 0);
+    assert_eq!(state["command_usage"]["note.new"]["count"], 7);
+    assert!(!vault.root.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn goals_count_committed_bodies_once_and_skip_failures_noops_and_disabled_writes() {
+    let vault = Vault::new();
+    fs::write(&vault.config, "").unwrap();
+    let initial = vault.json(&["goals", "get"]);
+    let path = PathBuf::from(initial["state_path"].as_str().unwrap());
+    assert!(path.starts_with(vault.directory.path()));
+    let made = vault.json(&["notes", "create", "a.md", "--body", "one two"]);
+    assert_eq!(made["goals_recorded"], true);
+    assert_eq!(
+        vault.json(&["goals", "get"])["progress"]["words_written"],
+        2
+    );
+    let revision = made["revision"].as_str().unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        vault.json(&[
+            "notes",
+            "replace",
+            "a.md",
+            "--body",
+            "one two",
+            "--if-match",
+            revision
+        ])["changed"],
+        false
+    );
+    error(
+        vault.run(&["--json", "notes", "create", "a.md", "--body", "lost words"]),
+        4,
+        "destination_exists",
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let appended = vault.json(&["notes", "append", "a.md", "--body", " three"]);
+    assert_eq!(
+        vault.json(&["goals", "get"])["progress"]["words_written"],
+        3
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "notes",
+            "replace",
+            "a.md",
+            "--body",
+            "lost words",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    vault.json(&[
+        "notes",
+        "replace",
+        "a.md",
+        "--body",
+        "one",
+        "--if-match",
+        appended["revision"].as_str().unwrap(),
+    ]);
+    vault.json(&[
+        "notes",
+        "properties",
+        "set",
+        "a.md",
+        "title",
+        "--value",
+        "\"Metadata only\"",
+    ]);
+    vault.json(&["tasks", "add", "--body", "two words"]);
+    let progress = vault.json(&["goals", "get"])["progress"].clone();
+    assert_eq!(progress["words_written"], 5);
+    assert_eq!(progress["notes_modified"].as_array().unwrap().len(), 2);
+    vault.json(&["config", "set", "features.goals", "--value", "false"]);
+    let before = fs::read(&path).unwrap();
+    vault.json(&["notes", "append", "a.md", "--body", " disabled words"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(vault.json(&["goals", "get"])["enabled"], false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn goals_accounting_failures_report_committed_notes_and_preserve_bad_or_busy_state() {
+    let vault = Vault::new();
+    fs::write(&vault.config, "").unwrap();
+    let path = PathBuf::from(
+        vault.json(&["goals", "get"])["state_path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(path.starts_with(vault.directory.path()));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"corrupt").unwrap();
+    let output = vault.run(&["--json", "notes", "create", "a.md", "--body", "saved words"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["persisted"], true);
+    assert_eq!(result["data"]["goals_recorded"], false);
+    assert_eq!(result["data"]["goals_error"]["code"], "invalid_input");
+    assert_eq!(fs::read(&path).unwrap(), b"corrupt");
+    assert_eq!(
+        vault.json(&["notes", "get", "a.md"])["content"],
+        "saved words"
+    );
+    let revision = result["data"]["revision"].as_str().unwrap();
+    assert_eq!(
+        vault.json(&[
+            "notes",
+            "replace",
+            "a.md",
+            "--body",
+            "saved words",
+            "--if-match",
+            revision
+        ])["changed"],
+        false
+    );
+    error(
+        vault.run(&["--json", "goals", "reset", "--yes"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"corrupt");
+    fs::remove_file(&path).unwrap();
+    vault.json(&["goals", "reset", "--yes"]);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let output = vault.run(&["--json", "notes", "append", "a.md", "--body", " additional"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["goals_error"]["code"], "busy");
+    assert_eq!(
+        vault.json(&["notes", "get", "a.md"])["content"],
+        "saved words additional"
+    );
+    drop(lock);
+    assert_eq!(
+        vault.json(&["goals", "get"])["progress"]["words_written"],
+        0
+    );
+}
+
 #[test]
 fn help_version_and_capabilities_do_not_read_configuration_or_initialize_vaults() {
     let vault = Vault::new();
@@ -1471,10 +1668,7 @@ fn template_sources_are_headless_revision_guarded_and_keep_exact_filenames() {
         saved["revision"].as_str().unwrap(),
     ]);
     assert!(!vault.root.join(".clin/templates/exact.toml").exists());
-    assert_eq!(
-        fs::read_to_string(&vault.config).unwrap(),
-        "# keep config unchanged\n"
-    );
+    assert_eq!(fs::read_to_string(&vault.config).unwrap(), TEST_CONFIG);
     assert!(!vault.directory.path().join("config").exists());
 }
 
@@ -1493,7 +1687,7 @@ fn template_initialization_honors_the_selected_vault_feature_and_recovery_bounda
         "feature_disabled",
     );
     assert!(!vault.root.join(".clin").exists());
-    fs::write(&vault.config, "# keep config unchanged\n").unwrap();
+    fs::write(&vault.config, TEST_CONFIG).unwrap();
     fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
     fs::write(
         vault.root.join(".clin/document-recovery-v2/invalid.json"),

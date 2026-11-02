@@ -5,6 +5,7 @@ pub(crate) mod execute;
 pub use execute::entrypoint;
 mod discovery;
 mod folders;
+mod goals;
 mod input;
 mod keybindings;
 mod maintenance;
@@ -82,6 +83,11 @@ pub enum Command {
     Tasks {
         #[command(subcommand)]
         action: TasksCmd,
+    },
+    /// Inspect global daily progress, set targets, or explicitly reset progress.
+    Goals {
+        #[command(subcommand)]
+        action: GoalsCmd,
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
@@ -165,6 +171,24 @@ pub struct SearchArgs {
     pub mode: crate::search::MatchMode,
     #[command(flatten)]
     pub page: Pagination,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GoalsCmd {
+    /// Inspect today's global progress and effective targets without writing state.
+    Get,
+    /// Update supplied targets; zero disables the corresponding target.
+    Set {
+        #[arg(long, required_unless_present = "notes")]
+        words: Option<usize>,
+        #[arg(long, required_unless_present = "words")]
+        notes: Option<usize>,
+    },
+    /// Clear today's global progress while retaining targets and unrelated state.
+    Reset {
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -319,7 +343,7 @@ pub struct Pagination {
     /// Maximum items to return (1–1000).
     #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u16).range(1..=1000))]
     pub limit: u16,
-    /// Skip this many items in deterministic path order.
+    /// Skip this many items in the command's documented deterministic order.
     #[arg(long, default_value_t = 0)]
     pub offset: usize,
 }

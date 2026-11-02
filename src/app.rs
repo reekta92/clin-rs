@@ -1710,6 +1710,7 @@ impl App {
             };
             match self.storage.save_document(&baseline, &source) {
                 Ok(snapshot) => {
+                    self.record_saved_note_goals(Some(&baseline), &snapshot);
                     let cleanup = self.clear_saved_draft(&snapshot);
                     self.editor
                         .adopt_frontmatter(snapshot.source())
@@ -1825,10 +1826,11 @@ impl App {
             } else {
                 self.storage.create_document(&target, &source)?
             };
-            Ok(saved.retain_recovery_id(baseline))
+            Ok((baseline.clone(), saved.retain_recovery_id(baseline)))
         })();
         match prepared {
-            Ok(snapshot) => {
+            Ok((baseline, snapshot)) => {
+                self.record_saved_note_goals(Some(&baseline), &snapshot);
                 let saved_id = snapshot.id().to_owned();
                 self.editor.editing_id = Some(saved_id.clone());
                 self.editor
@@ -1836,29 +1838,7 @@ impl App {
                     .map_err(|error| format!("Saved; editor synchronization failed: {error:#}"))?;
                 self.editor.note_baseline = Some(snapshot.clone());
 
-                let current_words = crate::goals::count_words(&note.content);
-                let mut diff = 0;
-                if current_words > self.editor.initial_word_count {
-                    diff = current_words - self.editor.initial_word_count;
-                }
-                self.editor.initial_word_count = current_words;
-
-                let vault_identity =
-                    crate::local_state::vault_identity_path(&self.storage.data_dir)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|_| self.storage.data_dir.to_string_lossy().into_owned());
-                let progress = {
-                    let progress = self.get_current_goals_progress();
-                    progress.words_written += diff;
-                    progress.notes_modified.insert(crate::goals::TrackedNote {
-                        vault: vault_identity,
-                        note_id: saved_id,
-                    });
-                    progress.clone()
-                };
-                if let Err(error) = self.save_goals_progress(&progress) {
-                    self.set_temporary_status(&format!("Failed to save local state: {error}"));
-                }
+                self.editor.initial_word_count = crate::goals::count_words(&note.content);
                 self.request_notes_reconcile();
                 self.clear_saved_draft(&snapshot)
                     .map_err(|error| format!("Note saved; draft cleanup failed: {error:#}"))?;
@@ -2331,6 +2311,27 @@ mod tests {
         assert_eq!(app.goals_progress.words_written, 14);
         // notes_modified: 2 unique notes
         assert_eq!(app.goals_progress.notes_modified.len(), 2);
+
+        let state_path = app.storage.config_dir.join("state.json");
+        let committed = std::fs::read(&state_path).expect("saved goals state");
+        app.autosave().expect("unchanged autosave");
+        assert_eq!(std::fs::read(&state_path).unwrap(), committed);
+        let id = app.editor.editing_id.clone().unwrap();
+        std::fs::write(app.storage.notes_dir.join(&id), "concurrent edit").unwrap();
+        app.editor.body = crate::editor_document::EditorDocument::from_text("lost extra words");
+        assert!(app.autosave().is_err());
+        assert_eq!(std::fs::read(&state_path).unwrap(), committed);
+
+        app.config.features.goals = crate::config::FeatureState::Disabled;
+        app.config.save().unwrap();
+        std::fs::write(
+            app.storage.notes_dir.join(id),
+            app.editor.note_baseline.as_ref().unwrap().source(),
+        )
+        .unwrap();
+        app.editor.body = crate::editor_document::EditorDocument::from_text("disabled words");
+        app.autosave().expect("save with goals disabled");
+        assert_eq!(std::fs::read(&state_path).unwrap(), committed);
     }
 
     #[test]

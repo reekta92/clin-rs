@@ -183,17 +183,22 @@ impl LocalState {
     where
         F: FnOnce(&mut Self) -> Result<()>,
     {
-        Self::update_using(path, f, Self::load)
+        Self::update_using(path, f, Self::load, true)
     }
 
     pub(crate) fn update_strict<F>(path: &Path, f: F) -> Result<Self>
     where
         F: FnOnce(&mut Self) -> Result<()>,
     {
-        Self::update_using(path, f, Self::read_existing)
+        Self::update_using(path, f, Self::read_existing, false)
     }
 
-    fn update_using<F>(path: &Path, f: F, read: fn(&Path) -> Result<Self>) -> Result<Self>
+    fn update_using<F>(
+        path: &Path,
+        f: F,
+        read: fn(&Path) -> Result<Self>,
+        wait: bool,
+    ) -> Result<Self>
     where
         F: FnOnce(&mut Self) -> Result<()>,
     {
@@ -217,7 +222,12 @@ impl LocalState {
         let lock = options
             .open(lock_path)
             .context("failed to open state lock")?;
-        lock.lock().context("failed to lock state")?;
+        if wait {
+            lock.lock().context("failed to lock state")?;
+        } else {
+            lock.try_lock()
+                .context("local state is busy; retry shortly")?;
+        }
         let mut state = read(path)?;
         f(&mut state)?;
         state.save(path)?;
