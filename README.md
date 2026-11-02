@@ -494,6 +494,10 @@ clin cache reset                  Delete only current vault's scoped note-summar
 
 clin templates list               List templates; report invalid files as partial results
 clin templates init               Create example templates
+clin templates get/create/replace/delete Inspect or publish exact .toml filenames
+clin templates validate           Validate a saved template
+clin templates render             Render with inherited variables without creating a note
+clin templates variables get/set/remove Manage complete folder-local variable configurations
 
 clin config path                  Print the config file path
 clin config get [KEY]             Read effective settings or one dotted key

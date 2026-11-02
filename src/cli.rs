@@ -11,6 +11,7 @@ mod maintenance;
 mod management;
 mod notes;
 mod output;
+mod templates;
 mod vaults;
 pub use input::ContentInput;
 
@@ -382,6 +383,74 @@ pub enum TemplatesCmd {
     },
     /// Create example templates.
     Init,
+    /// Inspect one exact .toml filename; --raw writes its complete source.
+    Get {
+        filename: String,
+        #[arg(long, conflicts_with = "json")]
+        raw: bool,
+    },
+    /// Create one exact .toml filename from a complete TOML source.
+    Create {
+        filename: String,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Replace complete template source while retaining its filename.
+    Replace {
+        filename: String,
+        #[arg(long)]
+        if_match: String,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Delete one template, with explicit confirmation.
+    Delete {
+        filename: String,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Validate one saved template without changing it.
+    Validate { filename: String },
+    /// Render using inherited folder variables without creating a note.
+    Render {
+        filename: String,
+        #[arg(long, default_value = "")]
+        folder: String,
+        #[arg(long, conflicts_with = "json")]
+        raw: bool,
+    },
+    /// Inspect, publish, or remove a folder's local variable configuration.
+    Variables {
+        #[command(subcommand)]
+        action: TemplateVariablesCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TemplateVariablesCmd {
+    /// Inspect local source and effective inherited variables; empty folder selects root.
+    Get {
+        #[arg(default_value = "")]
+        folder: String,
+    },
+    /// Publish complete local TOML; existing files require --if-match.
+    Set {
+        folder: String,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Remove the entire local variable file; inherited variables remain available.
+    Remove {
+        folder: String,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

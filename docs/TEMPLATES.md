@@ -188,6 +188,15 @@ If a template file named `default.toml` exists in the templates directory, the T
 |---|---|
 | `clin templates list` | List all available templates |
 | `clin templates init` | Create meeting, todo, and journal example templates |
+| `clin templates get NAME.toml [--raw]` | Inspect source and revision, or return exact source bytes |
+| `clin templates create NAME.toml --input FILE` | Create an exact filename from complete TOML source |
+| `clin templates replace NAME.toml --if-match REV --input FILE` | Replace complete source while keeping its filename |
+| `clin templates delete NAME.toml --yes` | Delete one template; accepts an optional revision precondition |
+| `clin templates validate NAME.toml` | Validate a saved template without changing it |
+| `clin templates render NAME.toml --folder PATH [--raw]` | Render without creating a note or folder |
+| `clin templates variables get [FOLDER]` | Inspect local source and inherited effective variables |
+| `clin templates variables set FOLDER --input FILE [--if-match REV]` | Publish a complete local variable configuration; replacement requires a revision |
+| `clin templates variables remove FOLDER --yes` | Remove the entire local file, leaving ancestors available |
 | `clin notes create -t <display-name> [--folder <relative-path>] [--title <title>]` | Render a template using destination-folder variables and exit; body input uses explicit `--body`, `--input`, or `--stdin` |
 
 ---
@@ -216,6 +225,14 @@ clin notes create -t "Meeting Notes" --title "Weekly Standup"
 
 # Create a blank note; CLI does not load default.toml automatically
 clin notes create --title "My Note"
+
+# Inspect and render an exact template filename without creating a note
+clin templates get meeting.toml --json
+clin templates render meeting.toml --folder meetings --json
+
+# Publish root variables; replacing an existing file requires its current revision
+clin templates variables get --json
+clin templates variables set '' --input folder-variables.toml
 ```
 
 ---
@@ -232,7 +249,11 @@ clin notes create -t "Book Chapter" --folder books/rust/chapter-04
 
 An explicit title overrides the rendered template title. An explicit `--body` overrides template content. Creation always exits without launching the TUI. Both explicit arguments stay literal (they are not interpolated), and unused template fields do not generate missing-variable warnings. Without an explicit or template title, the fallback is `"New Note"`.
 
-Unknown variables remain literal and warnings go to stderr. Configuration/template errors exit unsuccessfully without creating a partial note. CLI creation without `-t` remains blank and does not automatically load `default.toml`.
+Unknown variables remain literal. Human-mode warnings go to stderr; JSON mode includes them in the result envelope. Configuration/template errors exit unsuccessfully without creating a partial note. CLI creation without `-t` remains blank and does not automatically load `default.toml`.
+
+Template CRUD targets an exact filename including `.toml`; it does not sanitize a display name into a different filename. JSON source inspection includes the exact-source revision needed for replacement. Invalid templates and variable files remain inspectable as partial results, allowing scripts to repair them using that revision. `get --raw` can read malformed template source. See the [automation contract](CLI.md#templates-and-folder-variables) for output, confirmation, inheritance, and partial-result details.
+
+Template and folder-variable publication shares native vault coordination with the TUI. Stale sources and read-only files are retained. The TUI's external editor works on a private temporary file; failed, invalid, or stale edits remain at the reported path. Template edits do not have note recovery records.
 
 ## Storage Templates API
 
@@ -244,7 +265,7 @@ impl Storage {
     pub fn delete_template(&self, filename: &str) -> Result<()>;
     pub fn load_default_template(&self) -> Option<Template>;
     pub fn has_templates(&self) -> bool;
-    pub fn create_example_templates(&self) -> Result<()>;
+    pub fn create_example_templates(&self) -> Result<Vec<TemplateSummary>>;
 }
 ```
 

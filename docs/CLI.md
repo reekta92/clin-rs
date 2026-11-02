@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, configuration, vault and keybinding management, and explicit maintenance commands have the contracts below. Template initialization still retains its previous human output. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Core note commands, configuration, vault and keybinding management, templates, and explicit maintenance commands have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -102,6 +102,35 @@ Configuration commands need no vault. `get` returns effective typed settings; un
 Writes use a native configuration lock, preserve unrelated values and comments, and retain existing file permissions. Config symlinks resolve to their target for coordinated publication. Busy writers return status 5; read-only files return status 8. TUI saves merge field changes against their loaded baseline, preserve unrelated concurrent settings, and reject conflicting field changes with status 4. A successful save refreshes its baseline and effective settings.
 
 External config editing uses the same private temporary-file workflow as note editing. It can repair malformed existing configuration. Editor failure, invalid edited TOML, or an intervening config change retains the temporary input and reports its path. Reset requires `--yes`, can repair malformed configuration, and preserves vault data and local state. `path`, `get`, and `validate` never create files or locks.
+
+## Templates and folder variables
+
+```sh
+clin templates init --json
+clin templates list --json
+clin templates get meeting.toml --json
+clin templates get meeting.toml --raw
+clin templates create custom.toml --input custom-template.toml
+clin templates replace custom.toml --if-match 'sha256:…' --stdin
+clin templates validate custom.toml
+clin templates render custom.toml --folder books/chapter --json
+clin templates render custom.toml --folder books/chapter --raw
+clin templates delete custom.toml --yes --if-match 'sha256:…'
+clin templates variables get books/chapter --json
+clin templates variables set books/chapter --input folder-variables.toml
+clin templates variables set books/chapter --if-match 'sha256:…' --input folder-variables.toml
+clin templates variables remove books/chapter --yes --if-match 'sha256:…'
+```
+
+Template commands require an existing vault and enabled templates. Initialization creates meeting, todo, and journal examples only when the template directory is empty; it preserves existing files and never initializes config, keybindings, or another vault. Its result includes `changed` and the exact `created` entries. Unresolved recovery records block saved-data mutations.
+
+Template targets are exact filenames including `.toml` within the selected vault's `.clin/templates/`; they cannot traverse symlinks or include path separators. Create/replace consume complete TOML through one explicit content input. Get returns complete source, its revision, and a parsed view. Malformed sources remain inspectable with `valid: false`, warnings, and partial status 7; `get --raw` returns exact bytes without requiring valid TOML. Validate reports malformed TOML as invalid input. Replace requires a current revision and keeps the exact filename even if the display name changes. Delete requires `--yes`; its revision precondition is optional. List includes source paths and revisions; its `filename` field retains the historical stem without `.toml`.
+
+Rendering reuses built-ins, folder inheritance, and substitution rules. It creates no note or destination folder. JSON returns title, content, missing variables, and `persisted: false`; raw mode writes only content bytes. Unknown variables remain literal with warnings. Creating a note from a template still uses `notes create --template DISPLAY_NAME`; explicit title/body inputs remain literal.
+
+Variable commands address a folder's entire local `.clin-template.toml`. Get returns its source and revision, parsed local settings, and effective inherited variables. A missing local file has `exists: false`; inherited settings remain available. Invalid local or inherited files produce partial results with warnings while preserving source and revision for repair. Set accepts complete TOML with `inherit_parent` and `[variables]`, validates names and reserved built-ins, and requires `--if-match` when replacing an existing file. Remove deletes the entire local file, requires `--yes`, and leaves ancestors intact. To select the vault root, omit the folder for get or pass `''` explicitly to set/remove.
+
+Template and variable writes share native coordination, source baselines, and permission-preserving publication with TUI editing. External TUI template editing uses a private temporary source; editor failure, invalid output, or a stale original retains that input and reports its path. Other programs that ignore Clin locks remain outside cooperative exclusion. Templates retain their existing lack of note recovery records; keep reported failed-edit input until verified.
 
 ## Content input and output
 

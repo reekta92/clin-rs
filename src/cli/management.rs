@@ -1,7 +1,6 @@
 use super::context::CommandContext;
 use super::output::Output;
-use super::{CacheCmd, Command, TemplatesCmd};
-use crate::operation::{ErrorCode, OperationError};
+use super::{CacheCmd, Command};
 use anyhow::Result;
 use serde_json::json;
 use std::fs;
@@ -9,42 +8,6 @@ use std::fs;
 /// Read and explicit maintenance commands that need no TUI initialization.
 pub(crate) fn run(context: &CommandContext, command: &Command) -> Result<Option<Output>> {
     let output = match command {
-        Command::Templates {
-            action: TemplatesCmd::List { page },
-        } => {
-            if !context.config.features.templates.is_enabled() {
-                return Err(OperationError::new(
-                    ErrorCode::FeatureDisabled,
-                    "Templates are disabled.",
-                )
-                .into());
-            }
-            let scan = context.storage()?.scan_templates()?;
-            let total = scan.items.len();
-            let has_more = total.saturating_sub(page.offset) > usize::from(page.limit);
-            let items: Vec<_> = scan
-                .items
-                .into_iter()
-                .skip(page.offset)
-                .take(usize::from(page.limit))
-                .collect();
-            let mut text = String::new();
-            for template in &items {
-                use std::fmt::Write;
-                writeln!(&mut text, "{}\t{}", template.filename, template.name)
-                    .expect("formatting into String");
-            }
-            let complete = scan.warnings.is_empty();
-            let mut output = Output::new(
-                json!({"items": items, "complete": complete,
-                "limit": page.limit, "offset": page.offset, "total": complete.then_some(total),
-                "next_offset": has_more.then(|| page.offset + usize::from(page.limit))}),
-                text,
-            )?;
-            output.warnings = scan.warnings;
-            output.partial = !complete;
-            output
-        }
         Command::Cache { action } => {
             let storage = context.storage()?;
             let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;

@@ -657,7 +657,406 @@ fn invalid_templates_are_reported_instead_of_hidden() {
     assert_eq!(result["data"]["complete"], false);
     assert_eq!(result["data"]["items"][0]["filename"], "good");
     assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    let output = vault.run(&["--json", "templates", "get", "bad.toml"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["valid"], false);
+    assert_eq!(result["data"]["source"], "invalid [");
+    assert!(
+        result["data"]["revision"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    error(
+        vault.run(&["--json", "templates", "validate", "bad.toml"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(
+        vault.run(&["templates", "get", "bad.toml", "--raw"]).stdout,
+        b"invalid ["
+    );
     assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn template_sources_are_headless_revision_guarded_and_keep_exact_filenames() {
+    let vault = Vault::new();
+    let initial = snapshot(vault.directory.path());
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "create",
+            "bad.toml",
+            "--body",
+            "invalid [",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(snapshot(vault.directory.path()), initial);
+    let source = "# preserve comments\r\nname = 'Display name'\r\n[content]\r\ntemplate = 'Body {missing}'\r\n[extra]\r\nvalue = 42\r\n";
+    let created = vault.json(&["templates", "create", "exact.toml", "--body", source]);
+    assert_eq!(created["path"], ".clin/templates/exact.toml");
+    let revision = created["revision"].as_str().unwrap();
+    let before_queries = snapshot(vault.directory.path());
+    let got = vault.json(&["templates", "get", "exact.toml"]);
+    assert_eq!(got["source"], source);
+    assert_eq!(got["revision"], revision);
+    assert_eq!(got["template"]["name"], "Display name");
+    assert_eq!(
+        vault
+            .run(&["templates", "get", "exact.toml", "--raw"])
+            .stdout,
+        source.as_bytes()
+    );
+    assert_eq!(
+        vault.json(&["templates", "validate", "exact.toml"])["valid"],
+        true
+    );
+    let listed = vault.json(&["templates", "list"]);
+    assert_eq!(listed["items"][0]["revision"], revision);
+    assert_eq!(snapshot(vault.directory.path()), before_queries);
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "create",
+            "exact.toml",
+            "--body",
+            source,
+        ]),
+        4,
+        "destination_exists",
+    );
+    let no_op = vault.json(&[
+        "templates",
+        "replace",
+        "exact.toml",
+        "--if-match",
+        revision,
+        "--body",
+        source,
+    ]);
+    assert_eq!(no_op["changed"], false);
+    let replacement = "name = 'New display name'\n[content]\ntemplate = 'Replaced'\n";
+    let saved = vault.json(&[
+        "templates",
+        "replace",
+        "exact.toml",
+        "--if-match",
+        revision,
+        "--body",
+        replacement,
+    ]);
+    assert_eq!(saved["path"], created["path"]);
+    assert!(
+        !vault
+            .root
+            .join(".clin/templates/new_display_name.toml")
+            .exists()
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "replace",
+            "exact.toml",
+            "--if-match",
+            revision,
+            "--body",
+            source,
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&["--json", "templates", "delete", "exact.toml"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "delete",
+            "exact.toml",
+            "--yes",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    vault.json(&[
+        "templates",
+        "delete",
+        "exact.toml",
+        "--yes",
+        "--if-match",
+        saved["revision"].as_str().unwrap(),
+    ]);
+    assert!(!vault.root.join(".clin/templates/exact.toml").exists());
+    assert_eq!(
+        fs::read_to_string(&vault.config).unwrap(),
+        "# keep config unchanged\n"
+    );
+    assert!(!vault.directory.path().join("config").exists());
+}
+
+#[test]
+fn template_initialization_honors_the_selected_vault_feature_and_recovery_boundaries() {
+    let vault = Vault::new();
+    let missing = vault.root.clone();
+    fs::remove_dir(&missing).unwrap();
+    error(vault.run(&["--json", "templates", "init"]), 3, "not_found");
+    assert!(!missing.exists());
+    fs::create_dir(&missing).unwrap();
+    fs::write(&vault.config, "[features]\ntemplates = false\n").unwrap();
+    error(
+        vault.run(&["--json", "templates", "init"]),
+        6,
+        "feature_disabled",
+    );
+    assert!(!vault.root.join(".clin").exists());
+    fs::write(&vault.config, "# keep config unchanged\n").unwrap();
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/invalid.json"),
+        "invalid",
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "templates", "init"]),
+        5,
+        "recovery_required",
+    );
+    assert!(!vault.root.join(".clin/templates").exists());
+    fs::remove_file(vault.root.join(".clin/document-recovery-v2/invalid.json")).unwrap();
+    let created = vault.json(&["templates", "init"]);
+    assert_eq!(created["created"].as_array().unwrap().len(), 3);
+    assert_eq!(created["changed"], true);
+    fs::write(
+        vault.root.join(".clin/templates/meeting.toml"),
+        "custom source",
+    )
+    .unwrap();
+    assert_eq!(vault.json(&["templates", "init"])["changed"], false);
+    assert_eq!(
+        fs::read_to_string(vault.root.join(".clin/templates/meeting.toml")).unwrap(),
+        "custom source"
+    );
+    assert!(!vault.directory.path().join("config").exists());
+    assert!(!vault.directory.path().join("data").exists());
+}
+
+#[test]
+fn template_rendering_shares_inheritance_and_preserves_explicit_note_arguments() {
+    let vault = Vault::new();
+    vault.json(&[
+        "templates",
+        "variables",
+        "set",
+        "",
+        "--body",
+        "[variables]\nbook = 'Root'\nchapter = 'root'\n",
+    ]);
+    vault.json(&[
+        "templates",
+        "variables",
+        "set",
+        "books",
+        "--body",
+        "[variables]\nbook = 'Rust 界'\n",
+    ]);
+    let source = "name = 'Book'\n[title]\ntemplate = '{book} {chapter}'\n[content]\ntemplate = '{book}: {chapter} {missing}'\n";
+    vault.json(&["templates", "create", "book.toml", "--body", source]);
+    let before = snapshot(vault.directory.path());
+    let output = vault.run(&[
+        "--json",
+        "templates",
+        "render",
+        "book.toml",
+        "--folder",
+        "books/missing",
+    ]);
+    assert!(output.status.success());
+    assert_eq!(output.stderr, [] as [u8; 0]);
+    let rendered: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(rendered["data"]["title"], "Rust 界 root");
+    assert_eq!(rendered["data"]["content"], "Rust 界: root {missing}");
+    assert_eq!(rendered["data"]["persisted"], false);
+    assert_eq!(rendered["data"]["missing_variables"][0], "missing");
+    assert_eq!(rendered["warnings"].as_array().unwrap().len(), 1);
+    let raw = vault.run(&[
+        "templates",
+        "render",
+        "book.toml",
+        "--folder",
+        "books/missing",
+        "--raw",
+    ]);
+    assert_eq!(raw.stdout, "Rust 界: root {missing}".as_bytes());
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("Unknown template variables"));
+    assert_eq!(snapshot(vault.directory.path()), before);
+    assert!(!vault.root.join("books/missing").exists());
+    vault.json(&[
+        "notes",
+        "create",
+        "books/literal.md",
+        "--template",
+        "Book",
+        "--title",
+        "{book}",
+        "--body",
+        "{chapter}",
+    ]);
+    let persisted = fs::read_to_string(vault.root.join("books/literal.md")).unwrap();
+    assert_eq!(
+        clin::frontmatter::parse(&persisted).0.title.as_deref(),
+        Some("{book}")
+    );
+    assert_eq!(
+        vault
+            .run(&["notes", "get", "books/literal.md", "--raw"])
+            .stdout,
+        b"{chapter}"
+    );
+}
+
+#[test]
+fn local_template_variables_require_revisions_and_expose_invalid_sources_for_repair() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    assert_eq!(
+        vault.json(&["templates", "variables", "get"])["exists"],
+        false
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let root = vault.json(&[
+        "templates",
+        "variables",
+        "set",
+        "",
+        "--body",
+        "[variables]\nbook = 'Root'\n",
+    ]);
+    let local = vault.json(&[
+        "templates",
+        "variables",
+        "set",
+        "child",
+        "--body",
+        "inherit_parent = false\n[variables]\nchapter = '01'\n",
+    ]);
+    let effective = vault.json(&["templates", "variables", "get", "child/missing"]);
+    assert_eq!(effective["effective"]["chapter"], "01");
+    assert!(effective["effective"].get("book").is_none());
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "variables",
+            "set",
+            "child",
+            "--body",
+            "",
+        ]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "variables",
+            "set",
+            "child",
+            "--if-match",
+            root["revision"].as_str().unwrap(),
+            "--body",
+            "",
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "variables",
+            "set",
+            "child",
+            "--if-match",
+            local["revision"].as_str().unwrap(),
+            "--body",
+            "[variables]\ndate = 'reserved'",
+        ]),
+        2,
+        "invalid_input",
+    );
+    let path = vault.root.join("child/.clin-template.toml");
+    fs::write(&path, "invalid [").unwrap();
+    let before = snapshot(vault.directory.path());
+    let output = vault.run(&["--json", "templates", "variables", "get", "child"]);
+    assert_eq!(output.status.code(), Some(7));
+    let invalid: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(invalid["data"]["source"], "invalid [");
+    assert_eq!(invalid["data"]["complete"], false);
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let repaired = vault.json(&[
+        "templates",
+        "variables",
+        "set",
+        "child",
+        "--if-match",
+        invalid["data"]["revision"].as_str().unwrap(),
+        "--body",
+        "[variables]\nchapter = '02'\n",
+    ]);
+    assert_eq!(
+        vault.json(&["templates", "variables", "get", "child"])["effective"]["book"],
+        "Root"
+    );
+    error(
+        vault.run(&["--json", "templates", "variables", "remove", "child"]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&[
+        "templates",
+        "variables",
+        "remove",
+        "child",
+        "--yes",
+        "--if-match",
+        repaired["revision"].as_str().unwrap(),
+    ]);
+    assert!(!path.exists());
+    error(
+        vault.run(&[
+            "--json",
+            "templates",
+            "variables",
+            "set",
+            "child",
+            "--if-match",
+            repaired["revision"].as_str().unwrap(),
+            "--body",
+            "",
+        ]),
+        4,
+        "stale_revision",
+    );
+    for folder in ["../outside", ".clin", "books/../outside"] {
+        error(
+            vault.run(&["--json", "templates", "variables", "get", folder]),
+            2,
+            "invalid_input",
+        );
+    }
 }
 
 #[test]

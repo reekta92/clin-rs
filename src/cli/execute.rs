@@ -1,7 +1,5 @@
-use super::{Cli, Command, TemplatesCmd};
-use crate::config::ClinConfig;
-use crate::storage::Storage;
-use crate::{console, run_tui_session};
+use super::{Cli, Command};
+use crate::run_tui_session;
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches};
 
@@ -76,6 +74,9 @@ fn execute(cli: Cli) -> Result<()> {
     if let Some(Command::Keybinds { preset, action }) = cli.command {
         return super::keybindings::run(&context, preset, action)?.write(cli.json);
     }
+    if let Some(Command::Templates { action }) = cli.command {
+        return super::templates::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Vaults { action }) = cli.command {
         return super::vaults::run(&context, action)?.write(cli.json);
     }
@@ -98,32 +99,7 @@ fn execute(cli: Cli) -> Result<()> {
     if let Some(Command::Notes { action }) = cli.command {
         return super::notes::run(&context, action)?.write(cli.json);
     }
-    // The remaining command families retain their human output during the staged migration.
-    if cli.json {
-        return Err(crate::operation::OperationError::new(
-            crate::operation::ErrorCode::Unsupported,
-            "This command family has not yet migrated to JSON; inspect capabilities.",
-        )
-        .into());
-    }
-    if let Some(path) = cli.config {
-        crate::config::set_config_path_override(path);
-    }
-    if let Some(vault) = cli.vault {
-        crate::config::set_storage_path_override(crate::config::expand_path(
-            &vault.to_string_lossy(),
-        ));
-    }
-    match cli.command {
-        Some(Command::Storage { .. }) => unreachable!("storage dispatched above"),
-        Some(Command::Keybinds { .. }) => unreachable!("keybindings dispatched above"),
-        Some(Command::Templates { action }) => run_templates(action),
-        Some(Command::Config { .. }) => unreachable!("config dispatched above"),
-        Some(Command::Cache { .. } | Command::Vaults { .. } | Command::Maintenance { .. }) => {
-            unreachable!("management command dispatched above")
-        }
-        _ => unreachable!("TUI, notes, and capabilities handled above"),
-    }
+    unreachable!("all implemented commands dispatched above")
 }
 
 fn capabilities() -> Result<super::output::Output> {
@@ -149,7 +125,7 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("cache ")
                     || path.starts_with("maintenance ")
                     || path.starts_with("vaults ")
-                    || path == "templates list";
+                    || path.starts_with("templates ");
                 paths.push(serde_json::json!({"command": path, "json": json}));
             }
         }
@@ -168,38 +144,4 @@ fn capabilities() -> Result<super::output::Output> {
         "live_control": false, "platform": std::env::consts::OS}),
         text,
     )
-}
-
-fn run_templates(action: TemplatesCmd) -> Result<()> {
-    let (config_res, _) = ClinConfig::load();
-    let config = config_res.unwrap_or_default();
-    if !config.features.templates.is_enabled() {
-        anyhow::bail!("Templates disabled ([features] templates = false)");
-    }
-    match action {
-        TemplatesCmd::List { .. } => unreachable!("read command dispatched above"),
-        TemplatesCmd::Init => {
-            let (storage, _) = Storage::init();
-            let storage = storage?;
-            storage.create_example_templates()?;
-            println!(
-                "{}",
-                console::success(&format!(
-                    "Example templates created in: {}",
-                    console::path(&storage.templates_dir)
-                ))
-            );
-
-            let templates = storage.list_templates()?;
-            for t in templates {
-                println!(
-                    "  {} {} {}",
-                    console::dim("-"),
-                    console::bold(&t.name),
-                    console::dim(&format!("({})", t.filename))
-                );
-            }
-            Ok(())
-        }
-    }
 }
