@@ -304,7 +304,10 @@ impl Storage {
         }
         let scan = self.scan_vault_with_policy(VaultScanPolicy::PublicFiles)?;
         if !scan.complete {
-            bail!("public vault scan incomplete: {}", scan.warnings.join("; "));
+            bail!(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::PartialCompletion,
+                format!("public vault scan incomplete: {}", scan.warnings.join("; ")),
+            ));
         }
         let mut snapshot = VaultMetadata {
             property_types: self.load_property_types()?,

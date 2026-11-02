@@ -184,6 +184,28 @@ clin notes trash archive/renamed.md --yes
 
 Copy preserves source bytes, Unix permissions, and dependent subnotes. Move and rename preserve dependent subnote ownership. A failure after primary publication reports `partial_completion` with publication details. Trash uses the operating system backend and requires `--yes`.
 
+## Bases
+
+```sh
+clin bases list --json
+clin bases create inventory.base
+clin bases get inventory.base --raw
+clin bases replace inventory.base --if-match REVISION --input inventory.yaml
+clin bases validate inventory.base --json
+clin bases query inventory.base --view Totals --limit 100 --offset 0 --json
+clin bases query inventory.base --search project --json
+clin bases export inventory.base --view Totals --format csv --output ./inventory.csv
+clin bases export inventory.base --format markdown --output ./inventory.md --overwrite
+```
+
+Bases commands require `features.bases_view` and an exact public `.base` path. Reads do not initialize storage. Creation uses the built-in table when content is omitted; supplied YAML is validated before publication. Replacement requires its complete-source revision. Unsupported plugin views retain their configuration and produce warnings; `validate` reports partial completion when those views cannot be checked. A selected unsupported view fails explicitly. Exact view names must be unambiguous; omission selects the first saved view.
+
+Queries call the same public metadata loader, expression evaluator, work budgets, ordering, grouping, summaries, and Find matching as the TUI. Private files remain excluded, and an incomplete metadata scan fails instead of silently dropping files. Formula errors fail explicitly. The saved Base is the `this` host; time and random expressions are evaluated afresh for each invocation. SIGINT cancels metadata/evaluation work. No overlay or UI worker is constructed.
+
+JSON results include the Base revision, resolved view, columns, paginated `items`, groups, summaries, matched and returned totals, and diagnostics in `warnings`. Each cell has `type` and `value`; nested values retain types. Objects use ordered key/value entries. Dates use RFC 3339; durations expose months and milliseconds. Non-finite numbers use `NaN`, `Infinity`, or `-Infinity` strings with type `number`. Strings with unpaired UTF-16 surrogates additionally expose exact `utf16` code units. Group `row_indexes` refer to absolute item indexes and include only the current page; group and overall summaries cover the complete query result. A saved view limit applies before CLI pagination.
+
+Exports include every row selected by the saved view, without CLI pagination, and retain the existing 16 MiB export bound and CSV spreadsheet-formula protection. An explicit filesystem output and existing parent directory are required. Existing destinations fail unless `--overwrite` is supplied. Publication is atomic and preserves existing file permissions on replacement; a failure after publication retains the committed output details. Markdown escapes raw HTML and cell separators. Exports do not execute rendered content.
+
 ## Search
 
 ```sh

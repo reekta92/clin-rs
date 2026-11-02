@@ -269,9 +269,17 @@ impl BaseDocument {
             .iter()
             .enumerate()
             .filter(|(_, view)| view.name == name);
-        let view = matches.next().context("named base view does not exist")?;
+        let view = matches.next().ok_or_else(|| {
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::NotFound,
+                "named base view does not exist",
+            )
+        })?;
         if matches.next().is_some() {
-            bail!("base view name is ambiguous");
+            bail!(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::AmbiguousTarget,
+                "base view name is ambiguous",
+            ));
         }
         Ok(view)
     }

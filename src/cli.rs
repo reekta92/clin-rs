@@ -1,4 +1,5 @@
 mod attachments;
+mod bases;
 mod batch;
 mod configuration;
 pub(crate) mod context;
@@ -90,6 +91,11 @@ pub enum Command {
     Goals {
         #[command(subcommand)]
         action: GoalsCmd,
+    },
+    /// Inspect, author, query, and export saved public Bases documents.
+    Bases {
+        #[command(subcommand)]
+        action: BasesCmd,
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
@@ -308,6 +314,68 @@ pub enum SubnotesCmd {
         #[command(flatten)]
         page: Pagination,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BasesCmd {
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    Get {
+        path: String,
+        #[arg(long, conflicts_with = "json")]
+        raw: bool,
+    },
+    Create {
+        path: String,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    Replace {
+        path: String,
+        #[arg(long)]
+        if_match: String,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    Validate {
+        path: String,
+    },
+    Query {
+        #[command(flatten)]
+        query: BasesQuery,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    Export {
+        #[command(flatten)]
+        query: BasesQuery,
+        #[arg(long, value_enum)]
+        format: BasesExportFormat,
+        /// Explicit filesystem output; its parent directory must already exist.
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct BasesQuery {
+    pub path: String,
+    /// Exact saved view name; omitted selects the first saved view.
+    #[arg(long)]
+    pub view: Option<String>,
+    /// Search displayed values using the same matching as the Bases Find bar.
+    #[arg(long)]
+    pub search: Option<String>,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum BasesExportFormat {
+    Csv,
+    Markdown,
 }
 
 #[derive(Subcommand, Debug)]

@@ -5,6 +5,23 @@ use std::path::PathBuf;
 
 pub(crate) const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
+pub(super) struct InterruptGuard(signal_hook::SigId);
+
+impl InterruptGuard {
+    pub(super) fn new(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Self> {
+        Ok(Self(signal_hook::flag::register(
+            signal_hook::consts::SIGINT,
+            std::sync::Arc::clone(flag),
+        )?))
+    }
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        signal_hook::low_level::unregister(self.0);
+    }
+}
+
 #[derive(Args, Debug, Default)]
 #[group(multiple = false)]
 pub struct ContentInput {

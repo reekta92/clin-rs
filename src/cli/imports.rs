@@ -9,14 +9,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-struct ImportSignal(signal_hook::SigId);
-
-impl Drop for ImportSignal {
-    fn drop(&mut self) {
-        signal_hook::low_level::unregister(self.0);
-    }
-}
-
 fn import_error(error: &anyhow::Error, cancelled: bool) -> anyhow::Error {
     let code = if cancelled {
         ErrorCode::Interrupted
@@ -83,10 +75,7 @@ pub(super) fn run(context: &CommandContext, action: ImportCmd) -> Result<Output>
     // Validate recovery before expensive work; conversion must not hold the document lock.
     drop(storage.saved_data_writer()?);
     let cancelled = Arc::new(AtomicBool::new(false));
-    let _signal = ImportSignal(signal_hook::flag::register(
-        signal_hook::consts::SIGINT,
-        Arc::clone(&cancelled),
-    )?);
+    let _signal = super::input::InterruptGuard::new(&cancelled)?;
     let converted = if ocr {
         crate::actions::ocr::convert_file(std::path::Path::new(&input), &cancelled)
     } else {

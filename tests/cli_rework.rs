@@ -115,6 +115,229 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn bases_queries_share_typed_public_results_and_non_overwriting_exports() {
+    let vault = Vault::new();
+    fs::write(
+        vault.root.join("a.md"),
+        "---\nscore: 2\ncategory: x\ntext: '=cmd()'\n---\nA",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("b.md"),
+        "---\nscore: 3\ncategory: x\ntext: '<script>|text'\n---\nB",
+    )
+    .unwrap();
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    fs::write(vault.root.join(".clin/private.md"), "private").unwrap();
+    fs::write(vault.root.join("secret.clin"), "opaque").unwrap();
+    let source = "# retain this comment\nfilters: 'file.ext == \"md\"'\nformulas:\n  total: 'note.score * 2'\nviews:\n  - type: table\n    name: Totals\n    order: [file.path, text, formula.total]\n    sort: [{property: formula.total, direction: DESC}]\n    groupBy: {property: category, direction: ASC}\n    summaries: {formula.total: Sum}\n  - type: list\n    name: Names\n    order: [file.name]\nunknown: retained\n";
+    fs::write(vault.root.join("scores.base"), source).unwrap();
+    let before = snapshot(vault.directory.path());
+    assert_eq!(
+        vault.json(&["bases", "list"])["items"][0]["path"],
+        "scores.base"
+    );
+    assert_eq!(
+        vault.json(&["bases", "validate", "scores.base"])["valid"],
+        true
+    );
+    assert_eq!(
+        vault.json(&["bases", "get", "scores.base"])["source"],
+        source
+    );
+    let first = vault.json(&[
+        "bases",
+        "query",
+        "scores.base",
+        "--view",
+        "Totals",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(first["items"][0]["path"], "b.md");
+    assert_eq!(
+        first["items"][0]["values"]["formula.total"],
+        serde_json::json!({"type": "number", "value": 6.0})
+    );
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["next_offset"], 1);
+    assert_eq!(first["summaries"]["formula.total"]["value"], 10.0);
+    assert_eq!(first["groups"][0]["row_indexes"], serde_json::json!([0]));
+    assert_eq!(
+        vault.json(&["bases", "query", "scores.base", "--offset", "1"])["items"][0]["path"],
+        "a.md"
+    );
+    assert_eq!(
+        vault.json(&["bases", "query", "scores.base", "--view", "Names"])["view"]["layout"],
+        "list"
+    );
+    assert_eq!(
+        vault.json(&["bases", "query", "scores.base", "--search", "=cmd"])["total"],
+        1
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let output = vault.directory.path().join("export.csv");
+    let output = output.to_str().unwrap();
+    let args = [
+        "bases",
+        "export",
+        "scores.base",
+        "--format",
+        "csv",
+        "--output",
+        output,
+    ];
+    assert_eq!(vault.json(&args)["rows"], 2);
+    let csv = fs::read_to_string(output).unwrap();
+    assert!(csv.contains("'=cmd()"));
+    let mut command = vault.command();
+    error(
+        command.arg("--json").args(args).output().unwrap(),
+        4,
+        "destination_exists",
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), csv);
+    let mut command = vault.command();
+    assert!(
+        command
+            .args(args)
+            .arg("--overwrite")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let markdown = vault.directory.path().join("export.md");
+    vault.json(&[
+        "bases",
+        "export",
+        "scores.base",
+        "--format",
+        "markdown",
+        "--output",
+        markdown.to_str().unwrap(),
+    ]);
+    assert!(
+        fs::read_to_string(markdown)
+            .unwrap()
+            .contains("&lt;script&gt;\\|text")
+    );
+}
+
+#[test]
+fn bases_definition_writes_validate_and_reject_stale_private_and_unsupported_targets() {
+    let vault = Vault::new();
+    let created = vault.json(&["bases", "create", "new.base"]);
+    let revision = created["revision"].as_str().unwrap();
+    let source = fs::read_to_string(vault.root.join("new.base")).unwrap();
+    error(
+        vault.run(&["--json", "bases", "create", "new.base"]),
+        4,
+        "destination_exists",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "replace",
+            "new.base",
+            "--if-match",
+            revision,
+            "--body",
+            "views: [{type: table, filters: '1 +'}]",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("new.base")).unwrap(),
+        source
+    );
+    let replaced = vault.json(&[
+        "bases",
+        "replace",
+        "new.base",
+        "--if-match",
+        revision,
+        "--body",
+        "views: [{type: table, name: New}]\n",
+    ]);
+    assert_eq!(replaced["changed"], true);
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "replace",
+            "new.base",
+            "--if-match",
+            revision,
+            "--body",
+            &source,
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&["--json", "bases", "query", "new.base", "--view", "missing"]),
+        3,
+        "not_found",
+    );
+    error(
+        vault.run(&["--json", "bases", "get", ".clin/private.base"]),
+        2,
+        "invalid_input",
+    );
+    fs::write(
+        vault.root.join("plugin.base"),
+        "views: [{type: plugin, name: Plugin}]\n",
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "bases", "query", "plugin.base"]),
+        6,
+        "unsupported",
+    );
+    let validation = vault.run(&["--json", "bases", "validate", "plugin.base"]);
+    assert_eq!(validation.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&validation.stdout).unwrap();
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    fs::write(
+        vault.root.join("ambiguous.base"),
+        "views: [{type: table, name: Same}, {type: list, name: Same}]",
+    )
+    .unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "bases",
+            "query",
+            "ambiguous.base",
+            "--view",
+            "Same",
+        ]),
+        4,
+        "ambiguous_target",
+    );
+    fs::write(vault.root.join("invalid.base"), "invalid: [").unwrap();
+    error(
+        vault.run(&["--json", "bases", "validate", "invalid.base"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(
+        fs::read(vault.root.join("invalid.base")).unwrap(),
+        b"invalid: ["
+    );
+    vault.json(&["config", "set", "features.bases_view", "--value", "false"]);
+    error(
+        vault.run(&["--json", "bases", "list"]),
+        6,
+        "feature_disabled",
+    );
+}
+
+#[test]
 fn note_rasterization_preserves_frontmatter_code_and_revision_preconditions() {
     let vault = Vault::new();
     let source = "---\n# keep this comment\ntitle: Literal\ncustom: [one, two]\n---\n\ntext  \n\n\n```text\n  code  \n\n\n```\n\n\nend  \n";
