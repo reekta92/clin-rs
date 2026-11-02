@@ -186,11 +186,12 @@ impl App {
                         subs.iter().enumerate().filter_map({
                             let parent_id = parent_id.clone();
                             let parent_title = parent_title.clone();
-                            let q = q.clone();
+                            let matcher = crate::search::TextMatcher::new(
+                                &q,
+                                crate::search::MatchMode::Literal,
+                            );
                             move |(i, s)| {
-                                if s.title.to_lowercase().contains(&q)
-                                    || s.content.to_lowercase().contains(&q)
-                                {
+                                if matcher.matches_subnote(s) {
                                     let label = match &parent_title {
                                         Some(p) => format!("{p} / {}", s.title),
                                         None => format!("{parent_id} / {}", s.title),

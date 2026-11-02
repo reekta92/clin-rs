@@ -154,14 +154,14 @@ Normal output is concise text. Global `--json` produces one result envelope on s
 Diagnostics use stderr. JSON failures use this envelope:
 
 ```json
-{"schema_version":1,"error":{"code":"stale_revision","message":"Document changed since the supplied revision.","retryable":false,"details":{}}}
+{"schema_version":1,"error":{"code":"stale_revision","message":"Saved data changed since the supplied revision.","retryable":false,"details":{}}}
 ```
 
 Help, version, and argument syntax failures retain Clap formatting. Partial list results appear on stdout with `complete: false`, warnings, and exit status 7. Pagination is deterministic by path; each invocation observes an independent snapshot, so concurrent changes can affect later pages.
 
 ## Revisions and mutation safety
 
-Revisions are `sha256:` tokens over exact persisted source bytes. Capture a revision, then supply it for replacement:
+Document revisions are `sha256:` tokens over exact persisted source bytes. Subnotes use parent-collection revisions as described below. Capture a revision, then supply it for replacement:
 
 ```sh
 revision=$(clin notes get a.md --json | jq -r '.data.revision')
@@ -192,7 +192,30 @@ clin search 'dsgn' --match fuzzy --limit 50 --offset 0
 
 Search defaults to case-insensitive literal title/path matching. A body query additionally requires a matching body line; results include body-relative one-based line numbers and snippets. Folder filters include descendants, while `--folder ''` selects only the root. Repeated `--tag` options match any supplied frontmatter tag. Explicit flags override corresponding query filters. The default matching mode and query parser are shared with TUI search; `--match fuzzy` uses subsequence matching. Search scans saved public Markdown/text notes and does not construct the TUI.
 
-Results are ordered by path. Body output is limited to 200 matching lines per note and 20000 per page; `match_count` includes omitted lines. Read failures and omitted lines produce `complete: false`, warnings, and exit status 7. Pagination limits matching documents; snippets are previews limited to 160 characters. `sn:` is reserved for the separate subnote command surface and currently reports unsupported in this command.
+Results are ordered by path. Body output is limited to 200 matching lines per note and 20000 per page; `match_count` includes omitted lines. Read failures and omitted lines produce `complete: false`, warnings, and exit status 7. Pagination limits matching documents; snippets are previews limited to 160 characters. `sn:` is reserved for `subnotes search` and reports unsupported in this command.
+
+## Subnotes
+
+```sh
+clin subnotes list projects/design.md --json
+clin subnotes create projects/design.md --title 'Decision' --body 'Use the shared writer.'
+clin subnotes get projects/design.md SUBNOTE_ID --json
+clin subnotes get projects/design.md SUBNOTE_ID --raw
+clin subnotes replace projects/design.md SUBNOTE_ID --title 'Updated decision' --input body.md --if-match REVISION
+clin subnotes delete projects/design.md SUBNOTE_ID --yes --if-match REVISION
+clin subnotes search 'decision' --json
+clin subnotes search 'dcsn' --match fuzzy --parent projects/design.md
+```
+
+Targets use an existing public regular file's exact path and the stored subnote ID. Parent paths cannot traverse symlinks. Parents may be Markdown, text, or structured files; subnote operations do not parse or rewrite the parent source. Subnotes and the parent's view must be enabled in configuration. Creation generates and returns a UUID using the TUI's existing identity convention. Existing string IDs remain valid. Duplicate IDs produce an ambiguity error for get, replace, and delete; array positions and titles never select a subnote.
+
+Get returns title, body content, timestamp, and revision. Raw mode writes only body bytes. Create accepts the ordinary explicit content inputs; omitted content creates an empty body. Replace requires both a title and explicit body input, preserves the ID, and requires `--if-match`. Create and delete optionally accept a revision; deletion always requires `--yes` and permanently removes that subnote from the database. Identical replacements report `changed: false` and preserve timestamps and database bytes.
+
+Subnote revisions cover the parent's complete ordered collection, including IDs, titles, body bytes, and timestamps. They hash the UTF-8 JSON encoding of `[parent_path, subnotes]` using SHA-256 and use the same token syntax as document revisions. List exposes a revision even for an empty parent. Every item and mutation returns its parent collection's revision. Any change within that parent invalidates the token; writes to other parents do not. These tokens do not hash the whole binary database or the parent file's source.
+
+List and search use deterministic parent-path/ID order with `--limit` and `--offset`. Search matches titles or complete bodies using the shared case-insensitive literal matcher; fuzzy matching is optional. Search body previews are limited to 160 characters. Empty queries are invalid. Global search reads the database once and skips disabled file views. Unsupported opaque legacy records and unavailable or non-public parents remain intact and cause visible partial results, warnings, and status 7. Parent-scoped queries fail directly when their target is unavailable or unsupported.
+
+Mutations use the same guarded collection replacement as the TUI, with recovery coordination and stale-edit protection. Corrupt, oversized, symlinked, and non-regular databases cannot be overwritten. Existing opaque legacy payloads belonging to other parents are preserved. A durability failure after publication reports `published: true` and includes the committed parent, ID, and revision under `result`; inspect these details before retrying creation. As with ordinary notes, programs that ignore Clin's locks remain outside cooperative exclusion.
 
 ## Properties, tags, and pinning
 

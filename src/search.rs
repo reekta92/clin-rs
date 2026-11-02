@@ -34,6 +34,10 @@ impl TextMatcher {
             MatchMode::Fuzzy => self.fuzzy.fuzzy_match(&text, &self.query).is_some(),
         }
     }
+
+    pub fn matches_subnote(&self, note: &crate::storage::SubNote) -> bool {
+        self.matches(&note.title) || self.matches(&note.content)
+    }
 }
 
 #[derive(Debug, Clone, Default)]

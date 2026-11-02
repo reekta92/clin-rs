@@ -11,6 +11,7 @@ mod maintenance;
 mod management;
 mod notes;
 mod output;
+mod subnotes;
 mod templates;
 mod vaults;
 pub use input::ContentInput;
@@ -70,6 +71,11 @@ pub enum Command {
     Notes {
         #[command(subcommand)]
         action: NotesCmd,
+    },
+    /// Manage saved subnotes by exact parent path and stable subnote ID.
+    Subnotes {
+        #[command(subcommand)]
+        action: SubnotesCmd,
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
@@ -153,6 +159,63 @@ pub struct SearchArgs {
     pub mode: crate::search::MatchMode,
     #[command(flatten)]
     pub page: Pagination,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SubnotesCmd {
+    /// List one parent's subnotes in stable ID order.
+    List {
+        parent: String,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Read one stable ID; --raw writes only its body bytes.
+    Get {
+        parent: String,
+        id: String,
+        #[arg(long, conflicts_with = "json")]
+        raw: bool,
+    },
+    /// Create a subnote with a generated stable ID, returning its collection revision.
+    Create {
+        parent: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Replace title and body, preserving the stable ID.
+    Replace {
+        parent: String,
+        id: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        if_match: String,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    /// Delete one stable ID with explicit confirmation.
+    Delete {
+        parent: String,
+        id: String,
+        #[arg(long)]
+        if_match: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Search saved subnote titles and bodies, optionally within one parent.
+    Search {
+        query: String,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long = "match", value_enum, default_value = "literal")]
+        mode: crate::search::MatchMode,
+        #[command(flatten)]
+        page: Pagination,
+    },
 }
 
 #[derive(Subcommand, Debug)]

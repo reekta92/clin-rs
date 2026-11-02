@@ -8,6 +8,8 @@ Argument definitions live in `src/cli.rs`; `src/cli/execute.rs` dispatches them 
 
 Document snapshots expose exact-byte SHA-256 revisions. `SavedDataWriter` acquires recovery coordination before document write coordination, then checks pending recovery while the write lock is held. It shares the same validated storage publication paths as TUI saves. CLI output and typed error mapping are owned by `src/cli/output.rs` and `src/operation.rs`. See [CLI automation](CLI.md) for the implemented surface and staged migration limits.
 
+Subnotes remain owned by `Storage` in the private, bounded binary database. Headless commands reuse guarded parent-collection replacement and shared text matching. Collection revisions include the parent identity and its complete ordered subnotes; unrelated parents can change without invalidating them. Ordinary no-op saves preserve database bytes, while opaque legacy payloads remain untouched and excluded from public search output. Discovery reports skipped unsupported or unavailable data instead of claiming complete results.
+
 ---
 
 ## View State Machine

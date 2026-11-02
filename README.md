@@ -498,6 +498,8 @@ clin templates get/create/replace/delete Inspect or publish exact .toml filename
 clin templates validate           Validate a saved template
 clin templates render             Render with inherited variables without creating a note
 clin templates variables get/set/remove Manage complete folder-local variable configurations
+clin subnotes list/get/create/replace/delete Manage subnotes by parent path and stable ID
+clin subnotes search QUERY         Search saved subnote titles and bodies
 
 clin config path                  Print the config file path
 clin config get [KEY]             Read effective settings or one dotted key

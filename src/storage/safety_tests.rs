@@ -156,7 +156,7 @@ fn stale_subnote_edits_cannot_replace_another_windows_save() -> Result<()> {
 #[test]
 fn guarded_subnote_writes_preserve_opaque_records_and_skip_identical_saves() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut storage = fixture(root.path());
+    let storage = fixture(root.path());
     let opaque = vec![0, 255, 7, 123];
     let db = HashMap::from([(
         "legacy.clin".into(),
@@ -188,6 +188,39 @@ fn guarded_subnote_writes_preserve_opaque_records_and_skip_identical_saves() -> 
     assert_eq!(crate::operation::error_code(&error), ErrorCode::Unsupported);
     assert!(matches!(storage.load_subnotes_db()?.get("legacy.clin"),
         Some(SubNotePayload::LegacyEncrypted(bytes)) if bytes == &opaque));
+    assert_eq!(storage.scan_subnotes()?.unsupported_parents, 1);
+    Ok(())
+}
+
+#[test]
+fn subnote_revisions_cover_parent_order_ids_title_content_and_timestamps() -> Result<()> {
+    let child = SubNote {
+        id: "non-uuid-id".into(),
+        title: "Title".into(),
+        content: "Body\r\n".into(),
+        updated_at: 1,
+    };
+    let revision = subnotes_revision("a.md", std::slice::from_ref(&child))?;
+    assert_ne!(
+        revision,
+        subnotes_revision("b.md", std::slice::from_ref(&child))?
+    );
+    for field in 0..4 {
+        let mut changed = child.clone();
+        match field {
+            0 => changed.id.push('x'),
+            1 => changed.title.push('x'),
+            2 => changed.content.push('x'),
+            _ => changed.updated_at += 1,
+        }
+        assert_ne!(revision, subnotes_revision("a.md", &[changed])?);
+    }
+    let mut other = child.clone();
+    other.id = "other".into();
+    assert_ne!(
+        subnotes_revision("a.md", &[child.clone(), other.clone()])?,
+        subnotes_revision("a.md", &[other, child])?
+    );
     Ok(())
 }
 

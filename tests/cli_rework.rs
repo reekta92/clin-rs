@@ -113,6 +113,436 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn subnotes_roundtrip_uses_parent_revisions_and_preserves_noop_bytes() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "parent bytes").unwrap();
+    fs::write(vault.root.join("b.md"), "other parent").unwrap();
+    let untouched = snapshot(vault.directory.path());
+    let empty = vault.json(&["subnotes", "list", "a.md"]);
+    assert_eq!(empty["items"], serde_json::json!([]));
+    assert_eq!(snapshot(vault.directory.path()), untouched);
+    let made = vault.json(&[
+        "subnotes", "create", "a.md", "--title", "Same", "--body", "Body\r\n",
+    ]);
+    let id = made["id"].as_str().unwrap();
+    let revision = made["revision"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(id).is_ok());
+    let fetched = vault.json(&["subnotes", "get", "a.md", id]);
+    assert_eq!(fetched["content"], "Body\r\n");
+    assert_eq!(fetched["revision"], revision);
+    assert_eq!(
+        vault.run(&["subnotes", "get", "a.md", id, "--raw"]).stdout,
+        b"Body\r\n"
+    );
+    let before = fs::read(vault.root.join(".clin/subnotes.bin")).unwrap();
+    let noop = vault.json(&[
+        "subnotes",
+        "replace",
+        "a.md",
+        id,
+        "--title",
+        "Same",
+        "--body",
+        "Body\r\n",
+        "--if-match",
+        revision,
+    ]);
+    assert_eq!(noop["changed"], false);
+    assert_eq!(noop["revision"], revision);
+    assert_eq!(
+        fs::read(vault.root.join(".clin/subnotes.bin")).unwrap(),
+        before
+    );
+    assert_eq!(
+        vault.json(&["subnotes", "get", "a.md", id])["updated_at"],
+        fetched["updated_at"]
+    );
+    vault.json(&["subnotes", "create", "b.md", "--title", "Other"]);
+    let changed = vault.json(&[
+        "subnotes",
+        "replace",
+        "a.md",
+        id,
+        "--title",
+        "Changed",
+        "--body",
+        "new",
+        "--if-match",
+        revision,
+    ]);
+    assert_eq!(changed["id"], id);
+    assert_eq!(changed["changed"], true);
+    assert_ne!(changed["revision"], revision);
+    let before = fs::read(vault.root.join(".clin/subnotes.bin")).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "subnotes",
+            "replace",
+            "a.md",
+            id,
+            "--title",
+            "Lost",
+            "--body",
+            "lost",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "subnotes",
+            "delete",
+            "a.md",
+            id,
+            "--yes",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "subnotes",
+            "create",
+            "a.md",
+            "--title",
+            "Lost",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    error(
+        vault.run(&["--json", "subnotes", "delete", "a.md", id]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "subnotes", "get", "b.md", id]),
+        3,
+        "not_found",
+    );
+    assert_eq!(
+        fs::read(vault.root.join(".clin/subnotes.bin")).unwrap(),
+        before
+    );
+    vault.json(&[
+        "subnotes",
+        "delete",
+        "a.md",
+        id,
+        "--yes",
+        "--if-match",
+        changed["revision"].as_str().unwrap(),
+    ]);
+    assert_eq!(
+        vault.json(&["subnotes", "list", "a.md"])["revision"],
+        empty["revision"]
+    );
+    assert_eq!(fs::read(vault.root.join("a.md")).unwrap(), b"parent bytes");
+    assert_eq!(
+        vault.json(&["subnotes", "list", "b.md"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn subnotes_address_existing_string_ids_and_reject_duplicates() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), [0xff]).unwrap();
+    let mut storage = clin::storage::Storage::open_existing(
+        &clin::config::ClinConfig::default(),
+        &vault.root,
+        &vault.config,
+    )
+    .unwrap();
+    let child = clin::storage::SubNote {
+        id: "existing".into(),
+        title: "Same".into(),
+        content: "first".into(),
+        updated_at: 1,
+    };
+    let mut second = child.clone();
+    second.id = "another".into();
+    second.content = "second".into();
+    storage
+        .set_subnotes("a.md", &[child.clone(), second])
+        .unwrap();
+    let list = vault.json(&["subnotes", "list", "a.md", "--limit", "1"]);
+    assert_eq!(list["items"][0]["id"], "another");
+    assert_eq!(list["next_offset"], 1);
+    vault.json(&[
+        "subnotes",
+        "replace",
+        "a.md",
+        "existing",
+        "--title",
+        "Updated",
+        "--body",
+        "changed",
+        "--if-match",
+        list["revision"].as_str().unwrap(),
+    ]);
+    assert_eq!(
+        vault.json(&["subnotes", "get", "a.md", "another"])["content"],
+        "second"
+    );
+    storage
+        .set_subnotes("a.md", &[child.clone(), child])
+        .unwrap();
+    let revision = vault.json(&["subnotes", "list", "a.md"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = fs::read(vault.root.join(".clin/subnotes.bin")).unwrap();
+    for args in [
+        vec!["--json", "subnotes", "get", "a.md", "existing"],
+        vec!["--json", "subnotes", "delete", "a.md", "existing", "--yes"],
+        vec![
+            "--json",
+            "subnotes",
+            "replace",
+            "a.md",
+            "existing",
+            "--title",
+            "Lost",
+            "--body",
+            "lost",
+            "--if-match",
+            &revision,
+        ],
+    ] {
+        error(vault.run(&args), 4, "ambiguous_target");
+        assert_eq!(
+            fs::read(vault.root.join(".clin/subnotes.bin")).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn subnotes_search_matches_shared_text_rules_and_reports_missing_parents() {
+    let vault = Vault::new();
+    for path in ["a.md", "b.canvas"] {
+        fs::write(vault.root.join(path), "saved source").unwrap();
+    }
+    let first = vault.json(&[
+        "subnotes", "create", "a.md", "--title", "Needle", "--body", "alpha",
+    ]);
+    let second = vault.json(&[
+        "subnotes",
+        "create",
+        "b.canvas",
+        "--title",
+        "Different",
+        "--body",
+        "NEEDLE body",
+    ]);
+    let before = snapshot(vault.directory.path());
+    let found = vault.json(&["subnotes", "search", "needle", "--limit", "1"]);
+    assert_eq!(found["total"], 2);
+    assert_eq!(found["items"][0]["id"], first["id"]);
+    assert_eq!(
+        vault.json(&["subnotes", "search", "needle", "--offset", "1"])["items"][0]["id"],
+        second["id"]
+    );
+    assert_eq!(
+        vault.json(&[
+            "subnotes", "search", "ndl", "--match", "fuzzy", "--parent", "b.canvas"
+        ])["total"],
+        1
+    );
+    assert_eq!(vault.json(&["subnotes", "search", "ndl"])["total"], 0);
+    error(
+        vault.run(&["--json", "subnotes", "search", " "]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    fs::remove_file(vault.root.join("b.canvas")).unwrap();
+    let before = snapshot(vault.directory.path());
+    let output = vault.run(&["--json", "subnotes", "search", "needle"]);
+    assert_eq!(output.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["data"]["total"], Value::Null);
+    assert_eq!(result["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn subnotes_honor_feature_configuration_recovery_and_database_locks() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "parent").unwrap();
+    for path in ["missing.md", "../outside.md", ".clin/private.md"] {
+        assert!(
+            !vault
+                .run(&["subnotes", "create", path, "--title", "No"])
+                .status
+                .success()
+        );
+    }
+    assert!(!vault.root.join(".clin").exists());
+    fs::write(&vault.config, "[features]\nsubnotes = 'disabled'\n").unwrap();
+    error(
+        vault.run(&["--json", "subnotes", "list", "a.md"]),
+        6,
+        "feature_disabled",
+    );
+    fs::write(&vault.config, "").unwrap();
+    let made = vault.json(&["subnotes", "create", "a.md", "--title", "Saved"]);
+    let database = vault.root.join(".clin/subnotes.bin");
+    let before = fs::read(&database).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(vault.root.join(".clin/write.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    error(
+        vault.run(&["--json", "subnotes", "create", "a.md", "--title", "Busy"]),
+        5,
+        "busy",
+    );
+    drop(lock);
+    fs::create_dir(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "subnotes",
+            "delete",
+            "a.md",
+            made["id"].as_str().unwrap(),
+            "--yes",
+        ]),
+        5,
+        "recovery_required",
+    );
+    assert_eq!(vault.json(&["subnotes", "list", "a.md"])["total"], 1);
+    assert_eq!(fs::read(&database).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn subnotes_reject_symlink_parents_private_aliases_and_readonly_databases() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "parent").unwrap();
+    symlink("a.md", vault.root.join("alias.md")).unwrap();
+    error(
+        vault.run(&["--json", "subnotes", "create", "alias.md", "--title", "No"]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&["subnotes", "create", "a.md", "--title", "Saved"]);
+    let database = vault.root.join(".clin/subnotes.bin");
+    let before = fs::read(&database).unwrap();
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o400)).unwrap();
+    error(
+        vault.run(&["--json", "subnotes", "create", "a.md", "--title", "No"]),
+        8,
+        "permission_denied",
+    );
+    assert_eq!(fs::read(&database).unwrap(), before);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let outside = vault.directory.path().join("outside.bin");
+    fs::rename(&database, &outside).unwrap();
+    symlink(&outside, &database).unwrap();
+    error(
+        vault.run(&["--json", "subnotes", "list", "a.md"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "subnotes", "create", "a.md", "--title", "No"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&outside).unwrap(), before);
+}
+
+#[test]
+fn subnotes_reject_corrupt_databases_and_concurrent_stale_replacements() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("a.md"), "parent").unwrap();
+    let made = vault.json(&["subnotes", "create", "a.md", "--title", "Saved"]);
+    let id = made["id"].as_str().unwrap();
+    let revision = made["revision"].as_str().unwrap();
+    let children: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|body| {
+            vault
+                .command()
+                .args([
+                    "--json",
+                    "subnotes",
+                    "replace",
+                    "a.md",
+                    id,
+                    "--title",
+                    "Changed",
+                    "--body",
+                    body,
+                    "--if-match",
+                    revision,
+                ])
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let outcomes: Vec<_> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|output| output.status.success())
+            .count(),
+        1
+    );
+    let failure = outcomes
+        .iter()
+        .find(|output| !output.status.success())
+        .unwrap();
+    assert!(matches!(failure.status.code(), Some(4 | 5)));
+    let body = vault.json(&["subnotes", "get", "a.md", id])["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(matches!(body.as_str(), "one" | "two"));
+    let database = vault.root.join(".clin/subnotes.bin");
+    fs::write(&database, b"corrupt").unwrap();
+    error(
+        vault.run(&["--json", "subnotes", "search", "needle"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "subnotes", "create", "a.md", "--title", "No"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(database).unwrap(), b"corrupt");
+}
+
+#[test]
 fn help_version_and_capabilities_do_not_read_configuration_or_initialize_vaults() {
     let vault = Vault::new();
     fs::write(&vault.config, "invalid [").unwrap();

@@ -40,6 +40,18 @@ pub struct SubNote {
     pub updated_at: u64,
 }
 
+/// Parent-scoped revision, independent of unrelated records and map serialization order.
+pub(crate) fn subnotes_revision(parent_id: &str, notes: &[SubNote]) -> Result<String> {
+    Ok(documents::source_revision(&serde_json::to_vec(&(
+        parent_id, notes,
+    ))?))
+}
+
+pub(crate) struct SubnotesScan {
+    pub parents: Vec<(String, Vec<SubNote>)>,
+    pub unsupported_parents: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SubNotePayload {
     Plain(Vec<SubNote>),
@@ -1570,7 +1582,13 @@ impl Storage {
         file.take(SUBNOTES_MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         obfuscate(&mut bytes);
-        decode_subnotes_db(&bytes)
+        decode_subnotes_db(&bytes).map_err(|error| {
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                format!("Invalid subnotes database: {error:#}"),
+            )
+            .into()
+        })
     }
 
     fn save_subnotes_db(&self, db: &HashMap<String, SubNotePayload>) -> Result<()> {
@@ -1604,7 +1622,7 @@ impl Storage {
         Ok(())
     }
 
-    pub fn get_subnotes(&mut self, parent_id: &str) -> Result<Vec<SubNote>> {
+    pub fn get_subnotes(&self, parent_id: &str) -> Result<Vec<SubNote>> {
         match self.load_subnotes_db()?.remove(parent_id) {
             Some(SubNotePayload::Plain(notes)) => Ok(notes),
             Some(SubNotePayload::LegacyEncrypted(_)) => Err(OperationError::new(
@@ -1689,16 +1707,24 @@ impl Storage {
 
     /// Read plaintext parents once; retain opaque legacy payloads in storage.
     pub fn get_all_subnotes(&mut self) -> Result<Vec<(String, Vec<SubNote>)>> {
-        let mut result: Vec<_> = self
-            .load_subnotes_db()?
-            .into_iter()
-            .filter_map(|(id, payload)| match payload {
-                SubNotePayload::Plain(notes) if !notes.is_empty() => Some((id, notes)),
-                _ => None,
-            })
-            .collect();
-        result.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(result)
+        Ok(self.scan_subnotes()?.parents)
+    }
+
+    pub(crate) fn scan_subnotes(&self) -> Result<SubnotesScan> {
+        let mut parents = Vec::new();
+        let mut unsupported_parents = 0;
+        for (id, payload) in self.load_subnotes_db()? {
+            match payload {
+                SubNotePayload::Plain(notes) if !notes.is_empty() => parents.push((id, notes)),
+                SubNotePayload::LegacyEncrypted(_) => unsupported_parents += 1,
+                _ => {}
+            }
+        }
+        parents.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(SubnotesScan {
+            parents,
+            unsupported_parents,
+        })
     }
 
     /// Create a minimal dummy Storage so the app can start even when `init()` fails.

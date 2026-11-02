@@ -224,7 +224,7 @@ pub(super) fn search(context: &CommandContext, args: SearchArgs) -> Result<Outpu
     if query.subnote_text.is_some() {
         return Err(OperationError::new(
             ErrorCode::Unsupported,
-            "Subnote discovery is not yet available through search; this command searches public note files.",
+            "Use subnotes search QUERY for subnote discovery; search queries public note files.",
         )
         .into());
     }
