@@ -41,7 +41,7 @@ impl Fixture {
             data_dir: root.path().join("vault"),
             notes_dir: root.path().join("vault"),
             config_dir: root.path().join("vault/.clin"),
-            templates_dir: root.path().join("templates"),
+            templates_dir: root.path().join("vault/.clin/templates"),
             skip_dir_patterns: Vec::new(),
             frontmatter_policy: crate::frontmatter::WritePolicy::default(),
         };
@@ -1604,7 +1604,7 @@ fn palette_history_restores_public_source_templates_and_nested_help() {
             let snapshot = f.app.storage.load_document("board.base").unwrap();
             f.app.open_public_document(snapshot);
         } else {
-            let path = f.app.storage.templates_dir.join("sample.md");
+            let path = f.app.storage.templates_dir.join("sample.toml");
             fs::write(&path, "Template body\n").unwrap();
             f.app.open_template_source(&path, "Template body\n".into());
         }

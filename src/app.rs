@@ -1743,23 +1743,18 @@ impl App {
         {
             let path = path.clone();
             let result = (|| -> anyhow::Result<()> {
-                let _guard = self.storage.write_guard()?;
                 let baseline = self.editor.template_source.as_ref().ok_or_else(|| {
                     anyhow::anyhow!("template baseline missing; reopen before saving")
                 })?;
-                let current = std::fs::read_to_string(&path)?;
-                if &current != baseline {
-                    anyhow::bail!("template changed on disk; original retained");
-                }
-                if current.replace("\r\n", "\n") == content {
-                    return Ok(());
-                }
+                let baseline = self.storage.template_snapshot(&path, baseline.clone())?;
+                let unchanged = baseline.source().replace("\r\n", "\n") == content;
+                let content = if unchanged {
+                    baseline.source().to_owned()
+                } else {
+                    content
+                };
                 let folder_config = crate::templates::is_folder_template_config(&path);
-                if folder_config {
-                    self.storage.check_folder_template_config_path(&path)?;
-                    crate::templates::FolderTemplateConfig::parse(&content)?;
-                }
-                let destination = if folder_config {
+                let destination = if folder_config || unchanged {
                     path.clone()
                 } else {
                     toml::from_str::<Template>(&content).map_or_else(
@@ -1767,24 +1762,11 @@ impl App {
                         |template| self.storage.template_path(&template.name),
                     )
                 };
-                if destination == path {
-                    crate::fsutil::atomic_write_preserving_permissions(&path, content.as_bytes())?;
-                } else {
-                    if std::fs::metadata(&path)?.permissions().readonly() {
-                        anyhow::bail!("template is read-only");
-                    }
-                    crate::fsutil::atomic_create_preserving_permissions(
-                        &destination,
-                        &path,
-                        content.as_bytes(),
-                    )?;
-                    if let Err(error) = std::fs::remove_file(&path) {
-                        let _ = std::fs::remove_file(&destination);
-                        return Err(error.into());
-                    }
-                }
-                self.editor.template_edit_path = Some(destination);
-                self.editor.template_source = Some(content);
+                let saved =
+                    self.storage
+                        .save_template_document_to(&baseline, &content, &destination)?;
+                self.editor.template_edit_path = Some(self.storage.data_dir.join(saved.id()));
+                self.editor.template_source = Some(saved.source().to_owned());
                 Ok(())
             })();
             return result.map_err(|error| {

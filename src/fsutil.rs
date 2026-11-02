@@ -181,6 +181,15 @@ pub fn atomic_create(path: &Path, data: &[u8]) -> Result<()> {
     atomic_write_impl(path, data, None, false)
 }
 
+/// Create a private temporary source without replacing an existing file.
+pub(crate) fn atomic_create_private(path: &Path, data: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    let mode = Some(0o600);
+    #[cfg(not(unix))]
+    let mode = None;
+    atomic_write_impl(path, data, mode, false)
+}
+
 /// Replace an existing file while preserving its Unix permission bits.
 pub fn atomic_write_preserving_permissions(path: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]

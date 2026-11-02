@@ -121,23 +121,14 @@ impl App {
             return;
         }
         let result = (|| -> anyhow::Result<std::path::PathBuf> {
+            let _guard = self.storage.write_guard()?;
             let path = self.storage.folder_template_config_path(folder)?;
-            let parent = path
-                .parent()
-                .ok_or_else(|| anyhow::anyhow!("folder template config has no parent"))?;
-            std::fs::create_dir_all(parent)?;
             // Never overwrite an existing configuration when opening the editor.
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    use std::io::Write;
-                    file.write_all(crate::templates::DEFAULT_FOLDER_TEMPLATE_CONFIG.as_bytes())?;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
+            if !path.try_exists()? {
+                self.storage.create_template_document_locked(
+                    &path,
+                    crate::templates::DEFAULT_FOLDER_TEMPLATE_CONFIG,
+                )?;
             }
             Ok(path)
         })();
@@ -159,31 +150,13 @@ impl App {
         if !self.prepare_editor_transition() {
             return;
         }
-        let folder_config = crate::templates::is_folder_template_config(path);
         if self.editor.external_editor_enabled {
-            self.open_path_in_external_editor(path);
-            if folder_config {
-                let result = self
-                    .storage
-                    .check_folder_template_config_path(path)
-                    .and_then(|_| std::fs::read_to_string(path).map_err(anyhow::Error::from))
-                    .and_then(|content| crate::templates::FolderTemplateConfig::parse(&content));
-                if let Err(e) = result {
-                    let text = format!("Invalid folder template config {}: {e:#}", path.display());
-                    self.set_temporary_status(&text);
-                    self.messages
-                        .push(text, crate::app::messages::MessageSeverity::Warning);
-                }
-                self.refresh_visual_list();
-            } else {
-                self.sync_template_filename(path);
-                self.refresh_template_popup();
-            }
+            self.edit_template_externally(path);
             return;
         }
 
-        let content = match std::fs::read_to_string(path) {
-            Ok(content) => content,
+        let content = match self.storage.load_template_document(path) {
+            Ok(snapshot) => snapshot.source().to_owned(),
             Err(e) => {
                 self.set_temporary_status(&format!("Failed to load template: {e}"));
                 return;
@@ -229,28 +202,45 @@ impl App {
         });
     }
 
-    fn sync_template_filename(&mut self, path: &std::path::Path) -> std::path::PathBuf {
-        let template = match Template::load(path) {
-            Ok(t) => t,
-            Err(_) => return path.to_path_buf(),
-        };
-
-        let new_path = self.storage.template_path(&template.name);
-
-        if new_path == path {
-            return path.to_path_buf();
+    fn edit_template_externally(&mut self, path: &std::path::Path) {
+        let temp = crate::fsutil::unique_temp_path("toml");
+        let guard = crate::fsutil::SecretTempFile::new(temp.clone());
+        let result = (|| -> anyhow::Result<()> {
+            let baseline = self.storage.load_template_document(path)?;
+            crate::fsutil::atomic_create_private(&temp, baseline.source().as_bytes())?;
+            let (status, program) =
+                self.run_in_external_editor(&[temp.to_string_lossy().into_owned()]);
+            let status = status?;
+            anyhow::ensure!(status.success(), "Editor '{program}' exited with {status}");
+            let content = crate::storage::documents::read_bounded_text(&temp, 16 * 1024 * 1024)?;
+            let destination = if crate::templates::is_folder_template_config(path) {
+                crate::templates::FolderTemplateConfig::parse(&content)?;
+                path.to_path_buf()
+            } else {
+                self.storage.template_path(&Template::parse(&content)?.name)
+            };
+            self.storage
+                .save_template_document_to(&baseline, &content, &destination)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.set_temporary_status_static("Template saved"),
+            Err(error) => {
+                let text = if temp.exists() {
+                    format!(
+                        "Template edit failed: {error:#}; edits retained at {}",
+                        guard.persist().display()
+                    )
+                } else {
+                    format!("Template edit failed: {error:#}")
+                };
+                self.set_temporary_status(&text);
+                self.messages
+                    .push(text, crate::app::messages::MessageSeverity::Warning);
+            }
         }
-
-        if new_path.exists() {
-            return path.to_path_buf();
-        }
-
-        if let Err(e) = std::fs::rename(path, &new_path) {
-            self.set_temporary_status(&format!("Failed to rename template: {e}"));
-            return path.to_path_buf();
-        }
-
-        new_path
+        self.refresh_template_popup();
+        self.refresh_visual_list();
     }
 
     pub fn update_template_popup_filter(&mut self) {
@@ -359,7 +349,11 @@ template = """
 """
 "#;
 
-        if let Err(e) = crate::fsutil::atomic_write_str(&path, skeleton) {
+        let result = self.storage.write_guard().and_then(|_guard| {
+            self.storage
+                .create_template_document_locked(&path, skeleton)
+        });
+        if let Err(e) = result {
             self.set_temporary_status(&format!("Failed to create template: {e}"));
             return;
         }

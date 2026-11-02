@@ -19,6 +19,83 @@ fn config_index(app: &App, folder: &str) -> usize {
         .unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_external_variable_edits_retain_private_input_and_never_replace_originals() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = ConfigTestGuard::lock();
+    for failure in ["exit", "invalid", "stale"] {
+        let dir = tempfile::tempdir().unwrap();
+        let original = "[variables]\nchapter = 'original'\n";
+        config(dir.path(), "book", original);
+        let path = dir.path().join("book").join(FOLDER_TEMPLATE_CONFIG);
+        let script = dir.path().join("editor.sh");
+        let source = if failure == "invalid" {
+            "invalid ["
+        } else {
+            "[variables]\nchapter = 'edited'\n"
+        };
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let mut commands = format!("printf '%s' {} > \"$1\"\n", quote(source));
+        if failure == "stale" {
+            commands.push_str(&format!(
+                "printf '%s' external > {}\n",
+                quote(path.to_str().unwrap())
+            ));
+        }
+        commands.push_str(if failure == "exit" {
+            "exit 1\n"
+        } else {
+            "exit 0\n"
+        });
+        fs::write(&script, commands).unwrap();
+        let mut app = app(dir.path());
+        app.editor.external_editor_enabled = true;
+        app.editor.external_editor = Some(format!("sh {}", script.display()));
+        app.open_folder_template_config("book");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            if failure == "stale" {
+                "external"
+            } else {
+                original
+            }
+        );
+        let message = app
+            .messages
+            .messages
+            .iter()
+            .find(|message| message.text.contains("edits retained at "))
+            .unwrap();
+        let retained =
+            std::path::Path::new(message.text.split("edits retained at ").nth(1).unwrap());
+        assert_eq!(fs::read_to_string(retained).unwrap(), source);
+        assert_eq!(
+            fs::metadata(retained).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_file(retained).unwrap();
+    }
+}
+
+#[test]
+fn unchanged_tui_template_source_keeps_its_filename_and_disk_conflicts_block_save() {
+    let _guard = ConfigTestGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let path = app.storage.templates_dir.join("exact.toml");
+    let source = "name = 'Display name'\r\n[content]\r\ntemplate = 'Body'\r\n";
+    fs::write(&path, source).unwrap();
+    app.open_template_source(&path, source.to_owned());
+    app.autosave().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert!(!app.storage.templates_dir.join("display_name.toml").exists());
+    fs::write(&path, "external").unwrap();
+    assert!(app.autosave().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+    assert_eq!(app.editor.template_edit_path.as_ref(), Some(&path));
+}
+
 fn draw(app: &mut App) -> Terminal<TestBackend> {
     app.status = "".into();
     app.list.preview_enabled = false;

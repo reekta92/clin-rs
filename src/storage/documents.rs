@@ -42,6 +42,14 @@ pub struct DocumentSnapshot {
 }
 
 impl DocumentSnapshot {
+    pub(crate) fn loaded(id: String, source: String) -> Self {
+        Self {
+            id,
+            source: source.into(),
+            existing: true,
+            recovery_id: uuid::Uuid::new_v4(),
+        }
+    }
     pub(crate) fn new(id: String) -> Self {
         Self {
             id,
@@ -128,6 +136,24 @@ pub struct SavedDataWriter<'a> {
 }
 
 impl SavedDataWriter<'_> {
+    pub fn initialize_templates(&self) -> Result<Vec<crate::templates::TemplateSummary>> {
+        self.storage.create_example_templates_locked()
+    }
+    pub fn create_template_document(&self, path: &Path, source: &str) -> Result<DocumentSnapshot> {
+        self.storage.create_template_document_locked(path, source)
+    }
+    pub fn save_template_document(
+        &self,
+        baseline: &DocumentSnapshot,
+        source: &str,
+    ) -> Result<DocumentSnapshot> {
+        let path = self.storage.data_dir.join(baseline.id());
+        self.storage
+            .save_template_document_to_locked(baseline, source, &path)
+    }
+    pub fn delete_template_document(&self, baseline: &DocumentSnapshot) -> Result<()> {
+        self.storage.delete_template_document_locked(baseline)
+    }
     pub fn create_document(&self, id: &str, source: &str) -> Result<DocumentSnapshot> {
         self.storage.create_document_locked(id, source)
     }
@@ -288,12 +314,7 @@ impl Storage {
     pub fn load_document(&self, id: &str) -> Result<DocumentSnapshot> {
         let path = self.document_path(id)?;
         let source = read_bounded_text(&path, 16 * 1024 * 1024)?;
-        Ok(DocumentSnapshot {
-            id: id.to_owned(),
-            source: source.into(),
-            existing: true,
-            recovery_id: uuid::Uuid::new_v4(),
-        })
+        Ok(DocumentSnapshot::loaded(id.to_owned(), source))
     }
 
     /// Validate the baseline before writing; no title synchronization or clin metadata.
