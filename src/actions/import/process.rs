@@ -18,12 +18,12 @@ unsafe extern "C" {
 
 struct RunningChild(Child);
 
-pub(super) struct ImportDirectory {
-    pub(super) path: PathBuf,
+pub(in crate::actions) struct ImportDirectory {
+    pub(in crate::actions) path: PathBuf,
 }
 
 impl ImportDirectory {
-    pub(super) fn new() -> Result<Self> {
+    pub(in crate::actions) fn new() -> Result<Self> {
         let path = std::env::temp_dir().join(format!("clin-import-{}", uuid::Uuid::new_v4()));
         #[cfg(unix)]
         {
@@ -90,7 +90,7 @@ fn read_output(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn run(
+pub(in crate::actions) fn run(
     mut command: Command,
     input: Option<&Path>,
     cancelled: &AtomicBool,

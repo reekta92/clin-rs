@@ -312,6 +312,12 @@ pub enum SubnotesCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ImportCmd {
+    /// Extract English text from an image with Tesseract.
+    Ocr {
+        source: PathBuf,
+        #[command(flatten)]
+        target: ImportDestination,
+    },
     File {
         source: PathBuf,
         #[command(flatten)]
@@ -471,6 +477,12 @@ pub enum NotesCmd {
     },
     /// Open an external editor intentionally, then publish against the captured baseline.
     Edit { path: String },
+    /// Normalize note-body spacing while preserving frontmatter and fenced code.
+    Rasterize {
+        path: String,
+        #[arg(long)]
+        if_match: Option<String>,
+    },
     /// Change a filename without rewriting wikilinks or the note title.
     Rename { path: String, destination: String },
     /// Move a note to an exact destination without rewriting references.

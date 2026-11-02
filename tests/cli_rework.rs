@@ -115,6 +115,42 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn note_rasterization_preserves_frontmatter_code_and_revision_preconditions() {
+    let vault = Vault::new();
+    let source = "---\n# keep this comment\ntitle: Literal\ncustom: [one, two]\n---\n\ntext  \n\n\n```text\n  code  \n\n\n```\n\n\nend  \n";
+    fs::write(vault.root.join("note.md"), source).unwrap();
+    let before = vault.json(&["notes", "get", "note.md"]);
+    let revision = before["revision"].as_str().unwrap();
+    let first = vault.json(&["notes", "rasterize", "note.md", "--if-match", revision]);
+    assert_eq!(first["changed"], true);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("note.md")).unwrap(),
+        "---\n# keep this comment\ntitle: Literal\ncustom: [one, two]\n---\ntext\n\n```text\n  code  \n\n\n```\n\nend"
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "notes",
+            "rasterize",
+            "note.md",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    assert_eq!(
+        vault.json(&["notes", "rasterize", "note.md"])["changed"],
+        false
+    );
+    error(
+        vault.run(&["--json", "notes", "rasterize", "private.clin"]),
+        6,
+        "unsupported",
+    );
+}
+
+#[test]
 fn attachments_copy_exact_bytes_without_overwrites_and_list_only_the_configured_folder() {
     let vault = Vault::new();
     let before = snapshot(vault.directory.path());
@@ -343,6 +379,93 @@ fn import_converter(vault: &Vault, script: &str) -> PathBuf {
     fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     bin
+}
+
+#[cfg(unix)]
+#[test]
+fn ocr_imports_use_bounded_images_tesseract_and_captured_append_revisions() {
+    let vault = Vault::new();
+    let source = vault.directory.path().join("-source.png");
+    image::DynamicImage::new_rgba8(1, 1).save(&source).unwrap();
+    let source = source.to_str().unwrap();
+    let bin = import_converter(&vault, "exit 1");
+    let tesseract = bin.join("tesseract");
+    fs::copy(bin.join("markitdown"), &tesseract).unwrap();
+    let script = "#!/bin/sh\ncase \"$1\" in /*/image.png) ;; *) exit 11 ;; esac\n[ \"$2 $3 $4\" = '- -l eng' ] || exit 12\nprintf 'first\\nsecond\\tcolumn\\007\\n'\n";
+    fs::write(&tesseract, script).unwrap();
+    let run = |destination: &str, extra: &[&str]| {
+        vault
+            .command()
+            .env("PATH", &bin)
+            .args(["--json", "import", "ocr", source, destination])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let created = run("ocr.md", &["--title", "{date} literal"]);
+    assert!(created.status.success(), "{created:?}");
+    let note = vault.json(&["notes", "get", "ocr.md"]);
+    assert_eq!(note["content"], "first\nsecond\tcolumn");
+    assert_eq!(
+        vault.json(&["notes", "list"])["items"][0]["title"],
+        "{date} literal"
+    );
+    let revision = note["revision"].as_str().unwrap();
+    assert!(
+        run("ocr.md", &["--append", "--if-match", revision])
+            .status
+            .success()
+    );
+    assert_eq!(
+        vault.json(&["notes", "get", "ocr.md"])["content"],
+        "first\nsecond\tcolumn\n\n---\n**OCR Extract:**\nfirst\nsecond\tcolumn"
+    );
+    error(
+        run("ocr.md", &["--append", "--if-match", revision]),
+        4,
+        "stale_revision",
+    );
+    fs::write(
+        &tesseract,
+        "#!/bin/sh\nprintf external > \"$CLIN_TEST_NOTE\"\nprintf converted\n",
+    )
+    .unwrap();
+    error(
+        vault
+            .command()
+            .env("PATH", &bin)
+            .env("CLIN_TEST_NOTE", vault.root.join("ocr.md"))
+            .args(["--json", "import", "ocr", source, "ocr.md", "--append"])
+            .output()
+            .unwrap(),
+        4,
+        "stale_revision",
+    );
+    assert_eq!(fs::read(vault.root.join("ocr.md")).unwrap(), b"external");
+    fs::write(&tesseract, "#!/bin/sh\nexit 0\n").unwrap();
+    error(run("empty.md", &[]), 2, "invalid_input");
+    fs::remove_file(&tesseract).unwrap();
+    error(run("missing.md", &[]), 6, "unsupported");
+    for bytes in [
+        b"invalid image".as_slice(),
+        include_bytes!("fixtures/image-limits/8193x1.png"),
+        include_bytes!("fixtures/image-limits/4096x2048.png"),
+    ] {
+        fs::write(source, bytes).unwrap();
+        error(run("bad.md", &[]), 2, "invalid_input");
+    }
+    std::fs::File::create(source)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    error(run("large.md", &[]), 2, "invalid_input");
+    assert_eq!(vault.json(&["notes", "list"])["total"], 1);
+    assert_eq!(
+        fs::read_dir(vault.directory.path().join("tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[cfg(unix)]

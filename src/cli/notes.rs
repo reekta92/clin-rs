@@ -393,6 +393,27 @@ pub(super) fn run_with_storage(
                 changed(&snapshot, updated != baseline.source())?,
             )
         }
+        NotesCmd::Rasterize { path, if_match } => {
+            note_path(storage, &path)?;
+            let writer = storage.saved_data_writer()?;
+            let baseline = storage.load_document(&path)?;
+            if let Some(expected) = if_match {
+                baseline.check_revision(&expected)?;
+            }
+            let frame = PropertyFrame::parse(baseline.source()).map_err(invalid)?;
+            let body = crate::actions::rasterize::rasterize_spacing(frame.body);
+            let updated = frame.with_yaml_and_body(frame.yaml(), &body);
+            validate_source(storage, &updated)?;
+            let snapshot = writer.save_document(&baseline, &updated)?;
+            super::goals::record_saved(
+                context,
+                storage,
+                snapshot.id(),
+                Some(baseline.source()),
+                snapshot.source(),
+                changed(&snapshot, updated != baseline.source())?,
+            )
+        }
         NotesCmd::Rename { path, destination }
         | NotesCmd::Move { path, destination }
         | NotesCmd::Copy { path, destination } => {

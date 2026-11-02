@@ -168,9 +168,12 @@ revision=$(clin notes get a.md --json | jq -r '.data.revision')
 clin notes replace a.md --if-match "$revision" --body 'Replacement body'
 clin notes replace a.md --if-match "$revision" --source --input complete-source.md
 clin notes append a.md --body 'Additional text'
+clin notes rasterize a.md --if-match REVISION
 ```
 
 Every replacement requires `--if-match`. Append and property mutations can also accept preconditions. A stale revision is a conflict and leaves current bytes intact. Cooperating writers coordinate through the vault lock; noncooperating editors remain subject to the existing baseline checks rather than a filesystem-wide transaction guarantee. Do not automatically retry create or append after an uncertain outcome.
+
+`notes rasterize` applies the existing spacing normalizer to the body: it removes redundant blank lines and trailing whitespace outside fenced code, retains frontmatter, and reports `changed: false` for an unchanged result. Its optional `--if-match` checks the saved revision before normalization. This operation normalizes text; it does not render an image. The corresponding TUI action saves through the active editor baseline and retains local edits if another writer changed the note.
 
 ```sh
 clin notes copy a.md archive/copy.md
@@ -296,6 +299,8 @@ clin import file /path/to/source.txt imports/note.md --title '{date} stays liter
 clin import url https://example.org/article imports/article.md --json
 clin import file /path/to/extra.txt existing.md --append --if-match REVISION
 clin import clipboard imports/clipboard.md
+clin import ocr /path/to/image.png imports/scan.md
+clin import ocr /path/to/image.png existing.md --append --if-match REVISION
 ```
 
 Imports require the import feature and an explicit public `.md` or `.txt` destination. Creation never overwrites an existing note. `--title` supplies a literal creation title; otherwise the converter supplies it. Source Markdown is imported as body content, rather than replacing the destination's complete source. Append adds `\n\n` followed by the converted content, retaining frontmatter through the ordinary note handler. An optional `--if-match` can reject an already stale append before conversion. Every append captures and rechecks the original destination revision, even without that flag. Conversion keeps the document lock free, and publication uses the vault opened before conversion even if a selection alias changes.
@@ -307,6 +312,8 @@ URL imports share the TUI's HTTP(S) policy: five redirects, a five-second connec
 External converters retain a sixty-second deadline, bounded stdout/stderr, private temporary inputs, and subprocess cleanup. Ctrl-C cancels conversion or download and reports interrupted status 130 before publication. Conversion failures retain the existing destination and publish no incomplete note. Recovery is checked before conversion and again when publishing. Other applications that ignore Clin locks remain outside cooperative exclusion.
 
 Clipboard access occurs only for `import clipboard`. The ordinary file/stdin commands do not read it implicitly. Missing desktop support, empty/non-text clipboard contents, and oversized input fail explicitly. Successful CLI imports and TUI import publications use the shared goals accounting when enabled; an accounting failure retains the imported document and reports an ancillary failure.
+
+`import ocr` reads a regular image file, decodes it using the public-image safety limits (8192 pixels per dimension and a 16 MiB decode allocation budget), and runs Tesseract with English recognition. Encoded input and text output are limited to 16 MiB; execution has a sixty-second deadline and shares import cancellation and child cleanup. Private temporary image files are removed after conversion. Missing Tesseract, invalid/oversized images, and empty text fail before publication. Creation uses the extracted text; append retains the TUI's `---` / `**OCR Extract:**` marker and rechecks the captured note revision. The TUI's clipboard OCR uses the same extraction path and appends through guarded editor saves, preserving pending local text on conflicts. Recognition quality depends on the installed Tesseract and English language data.
 
 ## Attachments
 

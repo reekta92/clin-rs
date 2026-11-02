@@ -44,8 +44,9 @@ pub(super) fn run(context: &CommandContext, action: ImportCmd) -> Result<Output>
         context.config.features.import.is_enabled(),
         OperationError::new(ErrorCode::FeatureDisabled, "Imports are disabled.")
     );
+    let ocr = matches!(&action, ImportCmd::Ocr { .. });
     let (source, input, target) = match action {
-        ImportCmd::File { source, target } => (
+        ImportCmd::File { source, target } | ImportCmd::Ocr { source, target } => (
             ImportSource::File,
             source
                 .to_str()
@@ -86,8 +87,12 @@ pub(super) fn run(context: &CommandContext, action: ImportCmd) -> Result<Output>
         signal_hook::consts::SIGINT,
         Arc::clone(&cancelled),
     )?);
-    let converted = crate::actions::import::convert_source(source, &input, &cancelled)
-        .map_err(|error| import_error(&error, cancelled.load(Ordering::Relaxed)))?;
+    let converted = if ocr {
+        crate::actions::ocr::convert_file(std::path::Path::new(&input), &cancelled)
+    } else {
+        crate::actions::import::convert_source(source, &input, &cancelled)
+    }
+    .map_err(|error| import_error(&error, cancelled.load(Ordering::Relaxed)))?;
     ensure!(
         !cancelled.load(Ordering::Relaxed),
         OperationError::new(
@@ -97,7 +102,11 @@ pub(super) fn run(context: &CommandContext, action: ImportCmd) -> Result<Output>
     );
     let content = ContentInput {
         body: Some(if target.append {
-            format!("\n\n{}", converted.content)
+            if ocr {
+                format!("\n\n---\n**OCR Extract:**\n{}", converted.content)
+            } else {
+                format!("\n\n{}", converted.content)
+            }
         } else {
             converted.content
         }),
