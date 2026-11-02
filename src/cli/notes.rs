@@ -24,7 +24,7 @@ fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
     OperationError::new(ErrorCode::InvalidInput, error.to_string()).into()
 }
 
-fn note_path(storage: &Storage, path: &str) -> Result<()> {
+pub(super) fn note_path(storage: &Storage, path: &str) -> Result<()> {
     storage.document_path(path)?;
     if !Path::new(path)
         .extension()
@@ -192,15 +192,23 @@ fn update_properties(
 
 pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> {
     let storage = context.storage()?;
+    run_with_storage(context, &storage, action)
+}
+
+pub(super) fn run_with_storage(
+    context: &CommandContext,
+    storage: &Storage,
+    action: NotesCmd,
+) -> Result<Output> {
     let copying = matches!(&action, NotesCmd::Copy { .. });
     match action {
-        NotesCmd::List { page } => list(&storage, page),
+        NotesCmd::List { page } => list(storage, page),
         NotesCmd::Get {
             target,
             source,
             raw,
         } => {
-            let path = resolve(&storage, target)?;
+            let path = resolve(storage, target)?;
             let snapshot = storage.load_document(&path)?;
             let content = if source {
                 snapshot.source()
@@ -300,7 +308,7 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
                     format!("{folder}/{filename}")
                 }
             });
-            note_path(&storage, &path)?;
+            note_path(storage, &path)?;
             let content = if source {
                 body
             } else {
@@ -317,14 +325,14 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
                     )
                     .map_err(invalid)?
             };
-            validate_source(&storage, &content)?;
+            validate_source(storage, &content)?;
             let writer = storage.saved_data_writer()?;
             let snapshot = writer.create_document(&path, &content)?;
             let mut output = changed(&snapshot, true)?;
             output.warnings = warnings;
             super::goals::record_saved(
                 context,
-                &storage,
+                storage,
                 snapshot.id(),
                 None,
                 snapshot.source(),
@@ -337,7 +345,7 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             content,
             source,
         } => {
-            note_path(&storage, &path)?;
+            note_path(storage, &path)?;
             let input = content.read_required()?;
             let writer = storage.saved_data_writer()?;
             let baseline = storage.load_document(&path)?;
@@ -348,11 +356,11 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
                 let frame = PropertyFrame::parse(baseline.source()).map_err(invalid)?;
                 frame.with_yaml_and_body(frame.yaml(), &input)
             };
-            validate_source(&storage, &updated)?;
+            validate_source(storage, &updated)?;
             let snapshot = writer.save_document(&baseline, &updated)?;
             super::goals::record_saved(
                 context,
-                &storage,
+                storage,
                 snapshot.id(),
                 Some(baseline.source()),
                 snapshot.source(),
@@ -364,7 +372,7 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             if_match,
             content,
         } => {
-            note_path(&storage, &path)?;
+            note_path(storage, &path)?;
             let input = content.read_required()?;
             let writer = storage.saved_data_writer()?;
             let baseline = storage.load_document(&path)?;
@@ -374,11 +382,11 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             let frame = PropertyFrame::parse(baseline.source()).map_err(invalid)?;
             let body = format!("{}{input}", frame.body);
             let updated = frame.with_yaml_and_body(frame.yaml(), &body);
-            validate_source(&storage, &updated)?;
+            validate_source(storage, &updated)?;
             let snapshot = writer.save_document(&baseline, &updated)?;
             super::goals::record_saved(
                 context,
-                &storage,
+                storage,
                 snapshot.id(),
                 Some(baseline.source()),
                 snapshot.source(),
@@ -388,8 +396,8 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
         NotesCmd::Rename { path, destination }
         | NotesCmd::Move { path, destination }
         | NotesCmd::Copy { path, destination } => {
-            note_path(&storage, &path)?;
-            note_path(&storage, &destination)?;
+            note_path(storage, &path)?;
+            note_path(storage, &destination)?;
             if Path::new(&path).extension() != Path::new(&destination).extension() {
                 return Err(invalid("Relocation must preserve the document extension."));
             }
@@ -422,7 +430,7 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
             super::batch::run(
                 paths,
                 |path| {
-                    note_path(&storage, path)?;
+                    note_path(storage, path)?;
                     storage.trash_note_path(path).map(|_| ())
                 },
                 |path| writer.trash_note(path),
@@ -431,7 +439,7 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
         NotesCmd::Properties { action } => {
             match action {
                 PropertiesCmd::Get { path } => {
-                    note_path(&storage, &path)?;
+                    note_path(storage, &path)?;
                     let snapshot = storage.load_document(&path)?;
                     let properties = PropertyDocument::parse(snapshot.source())
                         .map_err(invalid)?
@@ -458,32 +466,32 @@ pub(crate) fn run(context: &CommandContext, action: NotesCmd) -> Result<Output> 
                 } => {
                     let value: serde_json::Value = serde_json::from_str(&value).map_err(invalid)?;
                     let value = serde_yaml_ng::to_value(value).map_err(invalid)?;
-                    update_properties(&storage, &path, if_match.as_deref(), &[(key, Some(value))])
+                    update_properties(storage, &path, if_match.as_deref(), &[(key, Some(value))])
                 }
                 PropertiesCmd::Remove {
                     path,
                     key,
                     if_match,
-                } => update_properties(&storage, &path, if_match.as_deref(), &[(key, None)]),
+                } => update_properties(storage, &path, if_match.as_deref(), &[(key, None)]),
             }
         }
-        NotesCmd::Tags { action } => tags(context, &storage, action),
+        NotesCmd::Tags { action } => tags(context, storage, action),
         NotesCmd::Pin {
             action: PinCmd::Set { path, pinned },
         } => {
-            note_path(&storage, &path)?;
+            note_path(storage, &path)?;
             let baseline = storage.load_document(&path)?;
             if info(&baseline)?.pinned == pinned {
                 return changed(&baseline, false);
             }
             update_properties(
-                &storage,
+                storage,
                 &path,
                 Some(&baseline.revision()),
                 &[("pinned".to_owned(), Some(Value::Bool(pinned)))],
             )
         }
-        NotesCmd::Edit { path } => edit(context, &storage, &path),
+        NotesCmd::Edit { path } => edit(context, storage, &path),
     }
 }
 

@@ -288,6 +288,26 @@ Links and backlinks reuse the vault metadata resolver, including relative paths,
 
 Outline uses the same Markdown parser and nodes as the TUI, including a synthetic title root. Each item carries its kind, depth, one-based body-relative line, and child indicator. The result includes the saved source revision. Collection commands accept `--limit` and `--offset`; public files and backlinks use path order, outbound links use target/kind order, and outline uses document order.
 
+## Imports
+
+```sh
+clin import file /path/to/input.csv imports/table.md --json
+clin import file /path/to/source.txt imports/note.md --title '{date} stays literal'
+clin import url https://example.org/article imports/article.md --json
+clin import file /path/to/extra.txt existing.md --append --if-match REVISION
+clin import clipboard imports/clipboard.md
+```
+
+Imports require the import feature and an explicit public `.md` or `.txt` destination. Creation never overwrites an existing note. `--title` supplies a literal creation title; otherwise the converter supplies it. Source Markdown is imported as body content, rather than replacing the destination's complete source. Append adds `\n\n` followed by the converted content, retaining frontmatter through the ordinary note handler. An optional `--if-match` can reject an already stale append before conversion. Every append captures and rechecks the original destination revision, even without that flag. Conversion keeps the document lock free, and publication uses the vault opened before conversion even if a selection alias changes.
+
+File imports automatically use the existing native text, CSV/TSV, or JSON conversion path for `.md`, `.markdown`, `.txt`, `.csv`, `.tsv`, `.tab`, and `.json` inputs. Text is bounded at 16 MiB and sanitized using the TUI's import rules, including CRLF normalization and removal of unsafe control characters. Other document formats use MarkItDown, then Pandoc when MarkItDown is unavailable. A missing converter reports unsupported. Local sources must be regular files; converter arguments use resolved absolute paths.
+
+URL imports share the TUI's HTTP(S) policy: five redirects, a five-second connection timeout, a thirty-second HTTP deadline, and a 16 MiB response limit including streamed bodies. Unresolved redirects and non-success responses cannot be imported as notes. Text, Markdown, JSON, and CSV response types can use native conversion. HTML can use optional Trafilatura article extraction from the single downloaded response; failed or empty extraction falls back to general conversion with a returned warning. A missing extractor uses general conversion. Extraction is heuristic and does not guarantee that every page element is retained.
+
+External converters retain a sixty-second deadline, bounded stdout/stderr, private temporary inputs, and subprocess cleanup. Ctrl-C cancels conversion or download and reports interrupted status 130 before publication. Conversion failures retain the existing destination and publish no incomplete note. Recovery is checked before conversion and again when publishing. Other applications that ignore Clin locks remain outside cooperative exclusion.
+
+Clipboard access occurs only for `import clipboard`. The ordinary file/stdin commands do not read it implicitly. Missing desktop support, empty/non-text clipboard contents, and oversized input fail explicitly. Successful CLI imports and TUI import publications use the shared goals accounting when enabled; an accounting failure retains the imported document and reports an ancillary failure.
+
 ## Attachments
 
 ```sh

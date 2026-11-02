@@ -109,7 +109,13 @@ In another terminal, with MarkItDown or Pandoc installed:
 ```sh
 CLIN_IMPORT_SIMULATION_URL=http://127.0.0.1:49150/imports cargo test --locked --test import_e2e url_import_simulation -- --ignored --exact
 CLIN_IMPORT_SIMULATION_URL=http://127.0.0.1:49150/imports cargo test --locked --lib actions::import::tests::url_download_can_cancel_a_pending_response -- --ignored --exact
+CLIN_IMPORT_SIMULATION_URL=http://127.0.0.1:49150/imports cargo test --locked --test cli_rework import_url_cli_simulation -- --ignored --exact
 ```
+
+The CLI acceptance test uses controlled converter executables to verify publication,
+fallback warnings, and failure handling; it does not establish PDF conversion or
+article extraction quality. It also covers native plain-text import and append,
+HTTP errors, unresolved redirects, empty input, and declared/streamed response limits.
 
 ## Execution
 

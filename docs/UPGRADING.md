@@ -63,6 +63,18 @@ Ordinary title/body saves retain the existing filename. New notes still derive a
 
 The notes list shows filenames without their extensions, including numbered suffixes such as `test (2)`. Creation and rename prompts preview the resulting filename. Rename in the notes list changes the filename; edit Title in the editor to change the frontmatter title.
 
+## Explicit imports
+
+`import file/url/clipboard` now supports headless conversion into an exact note
+path, with explicit `--append` for an existing note. Native text, CSV/TSV, and JSON
+inputs reuse the built-in readers; other document formats still require optional
+conversion tools. Titles supplied on the command line remain literal.
+
+URL imports reject unresolved or non-success responses, including unsupported
+redirects that the HTTP client returns without consulting its redirect policy.
+Such responses can no longer reach a general converter and become a misleading
+successful note. Imported notes retain revision, recovery, and permission checks.
+
 ## Daily goals and automation
 
 When goals are enabled, headless note content writes and task mutations now use

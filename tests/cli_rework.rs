@@ -198,6 +198,474 @@ fn attachments_reject_missing_sources_disabled_features_and_pending_recovery() {
     assert!(!vault.root.join("attachments").exists());
 }
 
+#[test]
+fn import_files_use_native_converters_literal_titles_and_guarded_append() {
+    let vault = Vault::new();
+    let csv = vault.directory.path().join("input.csv");
+    fs::write(&csv, "a,b\n1,2\n").unwrap();
+    let made = vault.json(&[
+        "import",
+        "file",
+        csv.to_str().unwrap(),
+        "nested/import.md",
+        "--title",
+        "{date} literal",
+    ]);
+    assert_eq!(made["path"], "nested/import.md");
+    assert_eq!(made["persisted"], true);
+    let fetched = vault.json(&["notes", "get", "nested/import.md"]);
+    assert_eq!(
+        vault.json(&["notes", "properties", "get", "nested/import.md"])["properties"]["title"],
+        "{date} literal"
+    );
+    assert!(fetched["content"].as_str().unwrap().contains("| 1 | 2 |"));
+    let text = vault.directory.path().join("body.txt");
+    fs::write(&text, "α\r\nβ\t\x07").unwrap();
+    let revision = made["revision"].as_str().unwrap();
+    let appended = vault.json(&[
+        "import",
+        "file",
+        text.to_str().unwrap(),
+        "nested/import.md",
+        "--append",
+        "--if-match",
+        revision,
+    ]);
+    assert_ne!(appended["revision"], revision);
+    let body = vault.json(&["notes", "get", "nested/import.md"])["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(body.ends_with("\n\nα\nβ\t"));
+    error(
+        vault.run(&[
+            "--json",
+            "import",
+            "file",
+            text.to_str().unwrap(),
+            "nested/import.md",
+            "--append",
+            "--if-match",
+            revision,
+        ]),
+        4,
+        "stale_revision",
+    );
+    assert_eq!(
+        vault.json(&["notes", "get", "nested/import.md"])["content"],
+        body
+    );
+    let json = vault.directory.path().join("data.json");
+    fs::write(&json, "[{\"x\":\"value\"}]").unwrap();
+    vault.json(&["import", "file", json.to_str().unwrap(), "json.md"]);
+    assert!(
+        vault.json(&["notes", "get", "json.md"])["content"]
+            .as_str()
+            .unwrap()
+            .contains("| value |")
+    );
+}
+
+#[test]
+fn imports_preflight_destinations_features_and_recovery_without_publishing_bad_input() {
+    let vault = Vault::new();
+    let missing = vault.directory.path().join("missing.pdf");
+    let missing = missing.to_str().unwrap();
+    fs::write(vault.root.join("existing.md"), "retain").unwrap();
+    error(
+        vault.run(&["--json", "import", "file", missing, "existing.md"]),
+        4,
+        "destination_exists",
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "import",
+            "file",
+            missing,
+            "missing.md",
+            "--append",
+        ]),
+        3,
+        "not_found",
+    );
+    error(
+        vault.run(&["--json", "import", "file", missing, "../outside.md"]),
+        2,
+        "invalid_input",
+    );
+    assert!(!vault.root.join(".clin").exists());
+    error(
+        vault.run(&["--json", "import", "file", missing, "new.md"]),
+        3,
+        "not_found",
+    );
+    let bad = vault.directory.path().join("bad.json");
+    fs::write(&bad, "invalid JSON").unwrap();
+    error(
+        vault.run(&["--json", "import", "file", bad.to_str().unwrap(), "new.md"]),
+        2,
+        "invalid_input",
+    );
+    error(
+        vault.run(&["--json", "import", "url", "file:///etc/passwd", "new.md"]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&["config", "set", "features.import", "--value", "false"]);
+    error(
+        vault.run(&["--json", "import", "clipboard", "new.md"]),
+        6,
+        "feature_disabled",
+    );
+    vault.json(&["config", "set", "features.import", "--value", "true"]);
+    fs::create_dir(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "import", "file", bad.to_str().unwrap(), "new.md"]),
+        5,
+        "recovery_required",
+    );
+    assert!(!vault.root.join("new.md").exists());
+    assert_eq!(fs::read(vault.root.join("existing.md")).unwrap(), b"retain");
+}
+
+#[cfg(unix)]
+fn import_converter(vault: &Vault, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = vault.directory.path().join("converters");
+    fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("markitdown");
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[cfg(unix)]
+#[test]
+fn imports_recheck_captured_destinations_after_external_conversion() {
+    let vault = Vault::new();
+    let source = vault.directory.path().join("-source.pdf");
+    fs::write(&source, "fixture").unwrap();
+    let target = vault.root.join("target.md");
+    fs::write(&target, "original").unwrap();
+    let bin = import_converter(
+        &vault,
+        "case \"$1\" in /*) ;; *) exit 11 ;; esac\nprintf concurrent > \"$CLIN_TEST_NOTE\"\nprintf converted",
+    );
+    for append in [true, false] {
+        if !append {
+            fs::remove_file(&target).unwrap();
+        }
+        let mut command = vault.command();
+        command
+            .env("PATH", &bin)
+            .env("CLIN_TEST_NOTE", &target)
+            .args([
+                "--json",
+                "import",
+                "file",
+                source.to_str().unwrap(),
+                "target.md",
+            ]);
+        if append {
+            command.arg("--append");
+        }
+        error(
+            command.output().unwrap(),
+            4,
+            if append {
+                "stale_revision"
+            } else {
+                "destination_exists"
+            },
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"concurrent");
+    }
+    fs::write(
+        bin.join("markitdown"),
+        "#!/bin/sh\nprintf 'converted body'\n",
+    )
+    .unwrap();
+    let output = vault
+        .command()
+        .env("PATH", &bin)
+        .args([
+            "--json",
+            "import",
+            "file",
+            source.to_str().unwrap(),
+            "new.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        vault.json(&["notes", "get", "new.md"])["content"],
+        "converted body"
+    );
+    fs::remove_file(bin.join("markitdown")).unwrap();
+    let failure = error(
+        vault
+            .command()
+            .env("PATH", &bin)
+            .args([
+                "--json",
+                "import",
+                "file",
+                source.to_str().unwrap(),
+                "no-converter.md",
+            ])
+            .output()
+            .unwrap(),
+        6,
+        "unsupported",
+    );
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("markitdown or pandoc")
+    );
+    assert!(!vault.root.join("no-converter.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn imports_keep_the_opened_vault_when_its_selection_alias_changes_during_conversion() {
+    use std::os::unix::fs::symlink;
+    let vault = Vault::new();
+    let original = vault.directory.path().join("original-vault");
+    let other = vault.directory.path().join("other-vault");
+    fs::rename(&vault.root, &original).unwrap();
+    fs::create_dir(&other).unwrap();
+    symlink(&original, &vault.root).unwrap();
+    for root in [&original, &other] {
+        fs::write(root.join("target.md"), "same baseline").unwrap();
+    }
+    let source = vault.directory.path().join("input.pdf");
+    fs::write(&source, "fixture").unwrap();
+    let bin = import_converter(
+        &vault,
+        "/bin/ln -sfn \"$CLIN_TEST_OTHER\" \"$CLIN_TEST_ALIAS\"\nprintf converted",
+    );
+    let output = vault
+        .command()
+        .env("PATH", bin)
+        .env("CLIN_TEST_OTHER", &other)
+        .env("CLIN_TEST_ALIAS", &vault.root)
+        .args([
+            "--json",
+            "import",
+            "file",
+            source.to_str().unwrap(),
+            "target.md",
+            "--append",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::read_to_string(original.join("target.md"))
+            .unwrap()
+            .ends_with("\n\nconverted")
+    );
+    assert_eq!(fs::read(other.join("target.md")).unwrap(), b"same baseline");
+    assert_eq!(vault.root.canonicalize().unwrap(), other);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn explicit_clipboard_import_reports_unavailable_desktop_support() {
+    let vault = Vault::new();
+    error(
+        vault
+            .command()
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("XDG_RUNTIME_DIR", vault.directory.path().join("tmp"))
+            .args(["--json", "import", "clipboard", "clipboard.md"])
+            .output()
+            .unwrap(),
+        6,
+        "unsupported",
+    );
+    assert!(!vault.root.join("clipboard.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelling_import_stops_the_converter_without_publishing_a_note() {
+    use std::time::{Duration, Instant};
+    let vault = Vault::new();
+    let source = vault.directory.path().join("input.pdf");
+    fs::write(&source, "fixture").unwrap();
+    let ready = vault.directory.path().join("ready");
+    let bin = import_converter(
+        &vault,
+        "printf '%s' \"$$\" > \"$CLIN_TEST_READY\"\nwhile :; do :; done",
+    );
+    let mut child = vault
+        .command()
+        .env("PATH", bin)
+        .env("CLIN_TEST_READY", &ready)
+        .args([
+            "--json",
+            "import",
+            "file",
+            source.to_str().unwrap(),
+            "cancelled.md",
+        ])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !ready.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready.exists() {
+        child.kill().unwrap();
+        panic!("converter did not start");
+    }
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+        panic!("import did not cancel");
+    }
+    error(child.wait_with_output().unwrap(), 130, "interrupted");
+    assert!(!vault.root.join("cancelled.md").exists());
+    let converter = fs::read_to_string(ready).unwrap();
+    assert!(
+        !Command::new("kill")
+            .args(["-0", &converter])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the local imports Postman simulation"]
+fn import_url_cli_simulation() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::var("CLIN_IMPORT_SIMULATION_URL").unwrap();
+    let url = reqwest::Url::parse(&base).unwrap();
+    assert!(matches!(url.host_str(), Some("127.0.0.1" | "localhost")));
+    let vault = Vault::new();
+    vault.json(&["import", "url", &format!("{base}/plain"), "remote.md"]);
+    assert_eq!(
+        vault.json(&["notes", "get", "remote.md"])["content"],
+        "Remote α\nbody\n"
+    );
+    let before = vault.json(&["notes", "get", "remote.md"])["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    vault.json(&[
+        "import",
+        "url",
+        &format!("{base}/plain"),
+        "remote.md",
+        "--append",
+        "--if-match",
+        &before,
+    ]);
+    assert_eq!(
+        vault.json(&["notes", "get", "remote.md"])["content"],
+        "Remote α\nbody\n\n\nRemote α\nbody\n"
+    );
+    let bin = import_converter(&vault, "printf 'fixture converted body'");
+    let extractor = bin.join("trafilatura");
+    fs::write(
+        &extractor,
+        "#!/bin/sh\nprintf 'fixture extraction failure' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&extractor, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = vault
+        .command()
+        .env("PATH", &bin)
+        .args([
+            "--json",
+            "import",
+            "url",
+            &format!("{base}/redirect"),
+            "article.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output["data"]["path"], "article.md");
+    assert!(
+        output["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("Imported with general conversion")
+    );
+    assert_eq!(
+        vault.json(&["notes", "get", "article.md"])["content"],
+        "fixture converted body"
+    );
+    for (endpoint, exit, code) in [
+        ("failed", 1, "internal"),
+        ("loop", 1, "internal"),
+        ("unsafe", 6, "unsupported"),
+        ("oversized", 2, "invalid_input"),
+        ("chunked", 2, "invalid_input"),
+        ("empty", 2, "invalid_input"),
+    ] {
+        let destination = format!("{endpoint}.md");
+        let response = vault
+            .command()
+            .env("PATH", &bin)
+            .args([
+                "--json",
+                "import",
+                "url",
+                &format!("{base}/{endpoint}"),
+                &destination,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            response.status.code(),
+            Some(exit),
+            "unexpected {endpoint} response: {}",
+            String::from_utf8_lossy(&response.stdout)
+        );
+        error(response, exit, code);
+        assert!(!vault.root.join(destination).exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn attachments_preserve_permissions_and_reject_private_or_external_folder_aliases() {

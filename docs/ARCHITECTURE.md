@@ -16,6 +16,8 @@ Subnotes remain owned by `Storage` in the private, bounded binary database. Head
 
 Attachment imports share `Storage`'s native document writer and permission-preserving, non-overwriting streamed copy. `SavedDataWriter` adds recovery gating for headless publication. Attachment discovery reuses the public vault scanner with a validated folder root, so unrelated vault branches are not scanned or reported as attachment errors.
 
+Import conversion remains owned by `actions::import`, shared by the TUI worker and headless file/URL/clipboard commands. Native formats reuse the text, CSV, and JSON readers; other formats use the bounded converter runner. CLI orchestration preflights its exact destination, releases the writer lease during conversion, and delegates publication to the ordinary note handlers with the opened storage and captured append revision. SIGINT sets the conversion cancellation flag; the runner reaps converter processes. Shared HTTP failures expose typed cancellation, timeout, and size-limit causes.
+
 ---
 
 ## View State Machine

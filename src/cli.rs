@@ -7,6 +7,7 @@ pub use execute::entrypoint;
 mod discovery;
 mod folders;
 mod goals;
+mod imports;
 mod input;
 mod keybindings;
 mod maintenance;
@@ -101,6 +102,11 @@ pub enum Command {
     Attachments {
         #[command(subcommand)]
         action: AttachmentsCmd,
+    },
+    /// Convert a file, URL, or explicit clipboard text into an exact note destination.
+    Import {
+        #[command(subcommand)]
+        action: ImportCmd,
     },
     /// Manage public folders at exact vault-relative paths.
     Folders {
@@ -302,6 +308,39 @@ pub enum SubnotesCmd {
         #[command(flatten)]
         page: Pagination,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ImportCmd {
+    File {
+        source: PathBuf,
+        #[command(flatten)]
+        target: ImportDestination,
+    },
+    Url {
+        url: String,
+        #[command(flatten)]
+        target: ImportDestination,
+    },
+    Clipboard {
+        #[command(flatten)]
+        target: ImportDestination,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct ImportDestination {
+    /// Exact public .md or .txt destination; creation never replaces an existing file.
+    pub destination: String,
+    /// Append converted content with a blank-line separator to an existing note.
+    #[arg(long)]
+    pub append: bool,
+    /// Optional precondition for append; the captured baseline is checked after conversion too.
+    #[arg(long, requires = "append")]
+    pub if_match: Option<String>,
+    /// Literal title override during creation.
+    #[arg(long, conflicts_with = "append")]
+    pub title: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]

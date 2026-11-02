@@ -1,5 +1,6 @@
 use crate::actions::Action;
 use crate::app::App;
+use crate::operation::{ErrorCode, OperationError};
 use crate::popups::{ImportSource, ImportTarget};
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
@@ -245,6 +246,43 @@ pub fn convert_file(path: &str) -> Result<(String, String)> {
 }
 
 fn convert_file_cancellable(path: &str, cancelled: &AtomicBool) -> Result<(String, String)> {
+    check_import(cancelled, 0)?;
+    let source = Path::new(path)
+        .canonicalize()
+        .context("Failed to resolve import source")?;
+    anyhow::ensure!(
+        source.is_file(),
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            "Import source must be a regular file."
+        )
+    );
+    let resolved = source.to_str().ok_or_else(|| {
+        OperationError::new(ErrorCode::InvalidInput, "Import source path must be UTF-8.")
+    })?;
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let (_, content) = match extension.as_str() {
+        "csv" | "tsv" | "tab" => convert_csv_cancellable(resolved, cancelled),
+        "json" => convert_json_cancellable(resolved, cancelled),
+        "md" | "markdown" | "txt" => {
+            let text = crate::storage::documents::read_bounded_text(&source, MAX_IMPORT_BYTES)?;
+            Ok((String::new(), text))
+        }
+        _ => convert_document_cancellable(resolved, cancelled),
+    }?;
+    check_import(cancelled, content.len())?;
+    anyhow::ensure!(
+        !content.trim().is_empty(),
+        OperationError::new(ErrorCode::InvalidInput, "Conversion produced no content")
+    );
+    Ok(sanitized(file_stem_title(path), content))
+}
+
+fn convert_document_cancellable(path: &str, cancelled: &AtomicBool) -> Result<(String, String)> {
     let cmd = if crate::fsutil::can_run("markitdown") {
         let mut c = Command::new("markitdown");
         c.arg(path);
@@ -259,9 +297,9 @@ fn convert_file_cancellable(path: &str, cancelled: &AtomicBool) -> Result<(Strin
         }
         c
     } else {
-        bail!(
+        return Err(OperationError::new(ErrorCode::Unsupported,
             "markitdown or pandoc is required. Install one: pip install markitdown  (or)  install pandoc"
-        );
+        ).into());
     };
 
     let output = process::run(cmd, None, cancelled, COMMAND_TIMEOUT)?;
@@ -298,10 +336,16 @@ pub fn convert_csv(path: &str) -> Result<(String, String)> {
 }
 
 fn check_import(cancelled: &AtomicBool, bytes: usize) -> Result<()> {
-    anyhow::ensure!(!cancelled.load(Ordering::Relaxed), "Import cancelled");
+    anyhow::ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        OperationError::new(ErrorCode::Interrupted, "Import cancelled")
+    );
     anyhow::ensure!(
         bytes <= MAX_IMPORT_BYTES,
-        "Imported note exceeds 16 MiB safety limit"
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            "Imported note exceeds 16 MiB safety limit"
+        )
     );
     Ok(())
 }
@@ -316,7 +360,11 @@ fn convert_csv_cancellable(path: &str, cancelled: &AtomicBool) -> Result<(String
 
     let first_line = text.lines().next().unwrap_or("");
     let mut delimiter = detect_delimiter(first_line);
-    if path.ends_with(".tsv") || path.ends_with(".tab") {
+    if Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tsv") || ext.eq_ignore_ascii_case("tab"))
+    {
         delimiter = b'\t';
     }
 
@@ -448,10 +496,15 @@ pub fn convert_url(url: &str) -> Result<(String, String)> {
 }
 
 fn convert_url_cancellable(source: &str, cancelled: &AtomicBool) -> Result<ConvertedImport> {
-    let url = reqwest::Url::parse(source).context("Invalid import URL")?;
+    let url = reqwest::Url::parse(source).map_err(|error| {
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            format!("Invalid import URL: {error}"),
+        )
+    })?;
     anyhow::ensure!(
         matches!(url.scheme(), "http" | "https"),
-        "URL imports require HTTP(S)"
+        OperationError::new(ErrorCode::InvalidInput, "URL imports require HTTP(S)")
     );
     let (url, content_type, bytes) = crate::http::run(cancelled, Duration::from_secs(30), async {
         let client = reqwest::Client::builder()
@@ -475,6 +528,17 @@ fn convert_url_cancellable(source: &str, cancelled: &AtomicBool) -> Result<Conve
         response
             .error_for_status_ref()
             .map_err(reqwest::Error::without_url)?;
+        // Reqwest can return unsupported-scheme redirects without consulting the redirect policy.
+        anyhow::ensure!(
+            response.status().is_success(),
+            OperationError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "URL import requires a successful HTTP(S) response; got {}.",
+                    response.status()
+                )
+            )
+        );
         let url = response.url().clone();
         let content_type = response
             .headers()
@@ -488,6 +552,10 @@ fn convert_url_cancellable(source: &str, cancelled: &AtomicBool) -> Result<Conve
     let ext = match content_type.split(';').next().unwrap_or("").trim() {
         "text/html" | "application/xhtml+xml" => "html",
         "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        "text/markdown" | "text/x-markdown" => "md",
+        "application/json" => "json",
+        "text/csv" => "csv",
         _ => Path::new(url.path())
             .extension()
             .and_then(|ext| ext.to_str())
@@ -547,7 +615,7 @@ pub(crate) fn convert_source(
     input: &str,
     cancelled: &AtomicBool,
 ) -> Result<ConvertedImport> {
-    anyhow::ensure!(!cancelled.load(Ordering::Relaxed), "Import cancelled");
+    check_import(cancelled, 0)?;
     let result = match source {
         ImportSource::Url => convert_url_cancellable(input, cancelled)?,
         _ => {
@@ -555,7 +623,8 @@ pub(crate) fn convert_source(
                 ImportSource::File => convert_file_cancellable(input, cancelled),
                 ImportSource::Csv => convert_csv_cancellable(input, cancelled),
                 ImportSource::Json => convert_json_cancellable(input, cancelled),
-                _ => bail!("Clipboard imports do not use a prompt"),
+                ImportSource::Clipboard => clipboard_to_md(),
+                ImportSource::Url => unreachable!("URL dispatched above"),
             }?;
             ConvertedImport {
                 title,
@@ -564,18 +633,21 @@ pub(crate) fn convert_source(
             }
         }
     };
-    anyhow::ensure!(
-        result.content.len() <= MAX_IMPORT_BYTES,
-        "Imported note exceeds 16 MiB safety limit"
-    );
+    check_import(cancelled, result.content.len())?;
     Ok(result)
 }
 
 pub fn clipboard_to_md() -> Result<(String, String)> {
-    let mut clipboard = arboard::Clipboard::new().context("Failed to open clipboard")?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| {
+        OperationError::new(
+            ErrorCode::Unsupported,
+            format!("Clipboard is unavailable: {error}"),
+        )
+    })?;
     let text = clipboard
         .get_text()
         .context("Clipboard is empty or does not contain text")?;
+    check_import(&AtomicBool::new(false), text.len())?;
     if text.trim().is_empty() {
         bail!("Clipboard is empty");
     }
@@ -628,6 +700,35 @@ mod tests {
         assert_eq!(title, "Title");
         assert_eq!(body, "α\nβ\nγ\n\tδ");
         assert_eq!(sanitize_import_content("\nbody\n".into()), "\nbody\n");
+    }
+
+    #[test]
+    fn file_import_dispatches_native_formats_with_shared_limits_and_sanitization() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for (name, source, expected) in [
+            ("source.txt", "α\r\nβ\t\x07", "α\nβ\t"),
+            ("source.TSV", "a,b,c\td\n1,2,3\t4\n", "| a,b,c | d |"),
+            ("source.JSON", "[{\"a\":1}]", "| a |"),
+        ] {
+            let path = root.path().join(name);
+            std::fs::write(&path, source)?;
+            let converted = convert_source(
+                ImportSource::File,
+                path.to_str().unwrap(),
+                &AtomicBool::new(false),
+            )?;
+            assert!(converted.content.contains(expected));
+        }
+        let path = root.path().join("bad.txt");
+        std::fs::write(&path, [255])?;
+        assert!(convert_file(path.to_str().unwrap()).is_err());
+        std::fs::write(&path, " \n")?;
+        assert!(convert_file(path.to_str().unwrap()).is_err());
+        let file = std::fs::File::create(&path)?;
+        file.set_len(MAX_IMPORT_BYTES as u64 + 1)?;
+        assert!(convert_file(path.to_str().unwrap()).is_err());
+        assert!(convert_file(root.path().to_str().unwrap()).is_err());
+        Ok(())
     }
 
     #[test]

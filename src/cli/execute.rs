@@ -95,6 +95,9 @@ fn execute(cli: Cli) -> Result<()> {
     if let Some(Command::Attachments { action }) = cli.command {
         return super::attachments::run(&context, action)?.write(cli.json);
     }
+    if let Some(Command::Import { action }) = cli.command {
+        return super::imports::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Search(args)) = cli.command {
         return super::discovery::search(&context, args)?.write(cli.json);
     }
@@ -130,6 +133,7 @@ fn capabilities() -> Result<super::output::Output> {
                     || matches!(path.as_str(), "links" | "backlinks" | "outline")
                     || path.starts_with("files ")
                     || path.starts_with("attachments ")
+                    || path.starts_with("import ")
                     || path.starts_with("folders ")
                     || path.starts_with("notes ")
                     || path.starts_with("subnotes ")

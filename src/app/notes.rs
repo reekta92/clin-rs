@@ -1522,9 +1522,10 @@ impl App {
                 note.content.push_str("\n\n");
                 note.content.push_str(&content);
                 note.updated_at = now_unix_secs();
-                self.storage.save_note(id, &note)?;
+                let saved = self.storage.save_note_snapshot(id, &note)?;
                 self.refresh_note_single(None, id);
                 self.set_temporary_status_static("Content appended");
+                self.record_saved_note_goals(note.baseline.as_ref(), &saved);
             }
         }
         Ok(())
@@ -1553,10 +1554,11 @@ impl App {
                 updated_at: now_unix_secs(),
                 tags: vec![],
             };
-            match self.storage.save_note(&new_id, &note) {
-                Ok(saved_id) => {
-                    self.refresh_note_single(None, &saved_id);
-                    self.open_note_in_external_editor(&saved_id, None);
+            match self.storage.save_note_snapshot(&new_id, &note) {
+                Ok(saved) => {
+                    self.refresh_note_single(None, saved.id());
+                    self.record_saved_note_goals(None, &saved);
+                    self.open_note_in_external_editor(saved.id(), None);
                 }
                 Err(e) => {
                     let text = format!("Failed to save new note '{}': {e}", note.title);
