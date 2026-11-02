@@ -8,6 +8,7 @@ mod write_guard;
 
 use crate::config::ClinConfig;
 use crate::frontmatter;
+use crate::operation::{ErrorCode, OperationError};
 use anyhow::{Context, Result};
 
 use serde::{Deserialize, Serialize};
@@ -1435,6 +1436,32 @@ impl Storage {
         self.data_dir.join(".clin").join("subnotes.bin")
     }
 
+    fn checked_subnotes_db_path(&self) -> Result<PathBuf> {
+        let directory = self.data_dir.join(".clin");
+        let path = self.subnotes_db_path();
+        for (entry, is_directory) in [(&directory, true), (&path, false)] {
+            match fs::symlink_metadata(entry) {
+                Ok(metadata)
+                    if metadata.file_type().is_symlink()
+                        || if is_directory {
+                            !metadata.is_dir()
+                        } else {
+                            !metadata.is_file()
+                        } =>
+                {
+                    return Err(OperationError::new(
+                        ErrorCode::InvalidInput,
+                        "Subnotes require a real private directory and a regular non-symlink database.",
+                    ).into());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(path)
+    }
+
     fn migrate_native_subnotes_metadata(&self) -> Result<()> {
         if self.data_dir == self.notes_dir {
             return Ok(());
@@ -1533,7 +1560,7 @@ impl Storage {
         Ok(())
     }
     fn load_subnotes_db(&self) -> Result<HashMap<String, SubNotePayload>> {
-        let path = self.subnotes_db_path();
+        let path = self.checked_subnotes_db_path()?;
         let file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
@@ -1547,11 +1574,12 @@ impl Storage {
     }
 
     fn save_subnotes_db(&self, db: &HashMap<String, SubNotePayload>) -> Result<()> {
-        let path = self.subnotes_db_path();
+        let path = self.checked_subnotes_db_path()?;
         fs::create_dir_all(
             path.parent()
                 .context("subnotes database has no directory")?,
         )?;
+        self.checked_subnotes_db_path()?;
         let mut bytes = bincode::serde::encode_to_vec(db, bincode::config::standard())
             .context("failed to serialize subnotes database")?;
         // Validate the reader's allocation budget too, before replacing readable data.
@@ -1569,9 +1597,9 @@ impl Storage {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("clin"))
             || matches!(db.get(id), Some(SubNotePayload::LegacyEncrypted(_)))
         {
-            anyhow::bail!(
+            return Err(OperationError::new(ErrorCode::Unsupported,
                 "Legacy encrypted subnotes are read-only; use the previous release; original payload retained"
-            );
+            ).into());
         }
         Ok(())
     }
@@ -1579,9 +1607,11 @@ impl Storage {
     pub fn get_subnotes(&mut self, parent_id: &str) -> Result<Vec<SubNote>> {
         match self.load_subnotes_db()?.remove(parent_id) {
             Some(SubNotePayload::Plain(notes)) => Ok(notes),
-            Some(SubNotePayload::LegacyEncrypted(_)) => anyhow::bail!(
-                "Legacy encrypted subnotes require the previous release; data retained"
-            ),
+            Some(SubNotePayload::LegacyEncrypted(_)) => Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Legacy encrypted subnotes require the previous release; data retained",
+            )
+            .into()),
             None => Ok(Vec::new()),
         }
     }
@@ -1598,6 +1628,15 @@ impl Storage {
         subnotes: &[SubNote],
     ) -> Result<()> {
         let _guard = self.write_guard()?;
+        self.replace_subnotes_locked(parent_id, before, subnotes)
+    }
+
+    fn replace_subnotes_locked(
+        &self,
+        parent_id: &str,
+        before: &[SubNote],
+        subnotes: &[SubNote],
+    ) -> Result<()> {
         let mut db = self.load_subnotes_db()?;
         Self::check_subnotes_writable(&db, parent_id)?;
         let current = match db.get(parent_id) {
@@ -1606,8 +1645,14 @@ impl Storage {
         };
         anyhow::ensure!(
             current == before || current == subnotes,
-            "subnotes changed on disk; reopen before saving; local edits retained"
+            OperationError::new(
+                ErrorCode::StaleRevision,
+                "Subnotes changed on disk; reopen before saving; local edits retained"
+            )
         );
+        if current == subnotes {
+            return Ok(());
+        }
         if subnotes.is_empty() {
             db.remove(parent_id);
         } else {

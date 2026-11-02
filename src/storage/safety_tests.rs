@@ -154,6 +154,73 @@ fn stale_subnote_edits_cannot_replace_another_windows_save() -> Result<()> {
 }
 
 #[test]
+fn guarded_subnote_writes_preserve_opaque_records_and_skip_identical_saves() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut storage = fixture(root.path());
+    let opaque = vec![0, 255, 7, 123];
+    let db = HashMap::from([(
+        "legacy.clin".into(),
+        SubNotePayload::LegacyEncrypted(opaque.clone()),
+    )]);
+    storage.save_subnotes_db(&db)?;
+    let child = SubNote {
+        id: "existing-string-id".into(),
+        title: "Child".into(),
+        content: "body".into(),
+        updated_at: 1,
+    };
+    let writer = storage.saved_data_writer()?;
+    writer.replace_subnotes("parent.md", &[], std::slice::from_ref(&child))?;
+    assert!(storage.write_guard().is_err());
+    drop(writer);
+    let path = storage.subnotes_db_path();
+    let bytes = fs::read(&path)?;
+    let modified = fs::metadata(&path)?.modified()?;
+    storage.replace_subnotes("parent.md", &[], std::slice::from_ref(&child))?;
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(fs::metadata(&path)?.modified()?, modified);
+    let error = storage.replace_subnotes("parent.md", &[], &[]).unwrap_err();
+    assert_eq!(
+        crate::operation::error_code(&error),
+        ErrorCode::StaleRevision
+    );
+    let error = storage.get_subnotes("legacy.clin").unwrap_err();
+    assert_eq!(crate::operation::error_code(&error), ErrorCode::Unsupported);
+    assert!(matches!(storage.load_subnotes_db()?.get("legacy.clin"),
+        Some(SubNotePayload::LegacyEncrypted(bytes)) if bytes == &opaque));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn subnotes_reads_and_writes_reject_symlinks_without_initializing_private_data() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let mut storage = fixture(root.path());
+    assert_eq!(storage.get_subnotes("parent.md")?, Vec::<SubNote>::new());
+    assert!(!root.path().join(".clin").exists());
+    fs::write(outside.path().join("subnotes.bin"), b"retain")?;
+    symlink(outside.path(), root.path().join(".clin"))?;
+    assert!(storage.get_subnotes("parent.md").is_err());
+    assert!(storage.get_all_subnotes().is_err());
+    assert!(storage.set_subnotes("parent.md", &[]).is_err());
+    fs::remove_file(root.path().join(".clin"))?;
+    fs::create_dir(root.path().join(".clin"))?;
+    symlink(
+        outside.path().join("subnotes.bin"),
+        storage.subnotes_db_path(),
+    )?;
+    assert!(storage.get_subnotes("parent.md").is_err());
+    assert!(storage.set_subnotes("parent.md", &[]).is_err());
+    assert_eq!(fs::read(outside.path().join("subnotes.bin"))?, b"retain");
+    fs::remove_file(storage.subnotes_db_path())?;
+    fs::create_dir(storage.subnotes_db_path())?;
+    assert!(storage.get_subnotes("parent.md").is_err());
+    Ok(())
+}
+
+#[test]
 fn oversized_subnote_saves_keep_the_existing_database_readable() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut storage = fixture(root.path());

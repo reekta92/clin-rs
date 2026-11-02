@@ -33,6 +33,37 @@ pub(crate) fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<String>
     Ok(source)
 }
 
+pub(crate) fn source_revision(source: &[u8]) -> String {
+    use std::fmt::Write;
+    let digest = ring::digest::digest(&ring::digest::SHA256, source);
+    let mut token = String::with_capacity(71);
+    token.push_str("sha256:");
+    for byte in digest.as_ref() {
+        write!(&mut token, "{byte:02x}").expect("formatting into String");
+    }
+    token
+}
+
+pub(crate) fn check_source_revision(actual: &str, expected: &str) -> Result<()> {
+    let valid = expected.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if !valid {
+        return Err(OperationError::new(ErrorCode::InvalidInput, "Invalid revision token.").into());
+    }
+    if expected != actual {
+        return Err(OperationError::new(
+            ErrorCode::StaleRevision,
+            "Saved data changed since the supplied revision.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct DocumentSnapshot {
     id: String,
@@ -94,36 +125,11 @@ impl DocumentSnapshot {
 
     /// Revision of the exact persisted UTF-8 bytes, including line endings and BOM.
     pub fn revision(&self) -> String {
-        use std::fmt::Write;
-        let digest = ring::digest::digest(&ring::digest::SHA256, self.source.as_bytes());
-        let mut token = String::with_capacity(71);
-        token.push_str("sha256:");
-        for byte in digest.as_ref() {
-            write!(&mut token, "{byte:02x}").expect("formatting into String");
-        }
-        token
+        source_revision(self.source.as_bytes())
     }
 
     pub fn check_revision(&self, expected: &str) -> Result<()> {
-        let valid = expected.strip_prefix("sha256:").is_some_and(|hex| {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        });
-        if !valid {
-            return Err(
-                OperationError::new(ErrorCode::InvalidInput, "Invalid revision token.").into(),
-            );
-        }
-        if expected != self.revision() {
-            return Err(OperationError::new(
-                ErrorCode::StaleRevision,
-                "Document changed since the supplied revision.",
-            )
-            .into());
-        }
-        Ok(())
+        check_source_revision(&self.revision(), expected)
     }
 }
 
@@ -136,6 +142,15 @@ pub struct SavedDataWriter<'a> {
 }
 
 impl SavedDataWriter<'_> {
+    pub fn replace_subnotes(
+        &self,
+        parent_id: &str,
+        before: &[super::SubNote],
+        subnotes: &[super::SubNote],
+    ) -> Result<()> {
+        self.storage
+            .replace_subnotes_locked(parent_id, before, subnotes)
+    }
     pub fn initialize_templates(&self) -> Result<Vec<crate::templates::TemplateSummary>> {
         self.storage.create_example_templates_locked()
     }
