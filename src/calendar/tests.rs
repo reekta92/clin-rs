@@ -24,6 +24,79 @@ fn document(events: &str) -> String {
 }
 
 #[test]
+fn shared_event_edits_retain_noops_permissions_and_conflict_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let storage = storage(root.path());
+    let mut service = store::Service::default();
+    let mut draft = ical::Draft::new(date("2026-11-06"));
+    draft.title = "Original".into();
+    let id = service
+        .update(&storage, |data| data.create_event(&draft, None, &[]))
+        .unwrap();
+    let path = root.path().join(".clin/calendar.json");
+    let before = fs::read(&path).unwrap();
+    let draft = ical::Draft::from_source(&service.data().resource(&id).unwrap().source).unwrap();
+    service
+        .update(&storage, |data| data.update_event(&id, &draft, &[]))
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let resource = service.data().resource(&id).unwrap().clone();
+    service
+        .update(&storage, |data| {
+            let resource = data
+                .resources
+                .iter_mut()
+                .find(|item| item.id == id)
+                .unwrap();
+            resource.collection = Some("https://calendar.example/events/".into());
+            resource.remote = Some(store::Remote {
+                href: "/events/a.ics".into(),
+                etag: "\"one\"".into(),
+                source: resource.source.clone(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let error = service
+        .update(&storage, |data| data.delete_event(&id, &[]))
+        .unwrap_err();
+    assert_eq!(
+        crate::operation::error_code(&error),
+        crate::operation::ErrorCode::PermissionDenied
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    service
+        .update(&storage, |data| {
+            let item = data
+                .resources
+                .iter_mut()
+                .find(|item| item.id == id)
+                .unwrap();
+            item.conflict = Some(store::Conflict {
+                remote: Some(store::Remote {
+                    href: "/events/a.ics".into(),
+                    etag: "\"two\"".into(),
+                    source: "invalid".into(),
+                }),
+            });
+            Ok(())
+        })
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(
+        service
+            .update(&storage, |data| data.resolve_conflict(&id, false))
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        service.data().resource(&id).unwrap().source,
+        resource.source
+    );
+}
+
+#[test]
 fn occurrence_ranges_are_half_open_and_timed_events_retain_instants() {
     let source = document(
         "BEGIN:VEVENT\r\nUID:range\r\nDTSTART;VALUE=DATE:20261001\r\nDTEND;VALUE=DATE:20261002\r\nEND:VEVENT\r\n",

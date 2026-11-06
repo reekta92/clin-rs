@@ -82,6 +82,8 @@ Adding a `ViewMode` requires an exhaustive hint choice in `ui::footer`; drawing 
 
 Headless Calendar inspection reads the existing store directly and shares occurrence expansion with the TUI. Date queries use half-open ranges, retain actual UTC instants alongside local display times, and cap aggregate expansion at 10,000 occurrences with visible partial-result warnings. Note association discovery uses public metadata. Calendar revisions hash exact saved store bytes; inspection never initializes private storage or contacts CalDAV.
 
+`calendar::store::Data` owns event creation, guarded series edits/deletion, collection permissions, and conflict choices. TUI forms and headless mutations call those methods. CLI mutations hold recovery/document coordination before Calendar coordination and check the whole-store revision before editing; publication rechecks exact store bytes. Unchanged data preserves its original representation. The store adopts successfully published state even if durability finalization fails, while CLI output and TUI form identity retain the committed outcome.
+
 ## Event Loop Structure
 
 ### Main Loop (`lib.rs` → `run_app()`)

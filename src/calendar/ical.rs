@@ -380,13 +380,17 @@ pub fn occurrences(
     Ok(output)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Draft {
     pub title: String,
     pub start: String,
     pub end: String,
+    #[serde(default)]
     pub location: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub repeat: String,
 }
 

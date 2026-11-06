@@ -1010,7 +1010,7 @@ fn calendar_schedule_form_links_note_and_returns_from_editor() {
     assert_eq!(f.app.calendar.data().resources.len(), 1);
     drive(&mut f.app, key(KeyCode::Delete));
     drive(&mut f.app, key(KeyCode::Char('y')));
-    assert!(f.app.calendar.data().resources.is_empty());
+    assert_eq!(f.app.calendar.data().resources.len(), 0);
     assert!(f.app.storage.note_path("selected.md").exists());
 }
 
@@ -1023,7 +1023,7 @@ fn calendar_form_retains_invalid_input_and_renders_all_views_at_small_sizes() {
         &mut f.app,
         Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
     );
-    assert!(f.app.calendar.data().resources.is_empty());
+    assert_eq!(f.app.calendar.data().resources.len(), 0);
     assert!(
         f.app
             .calendar_view

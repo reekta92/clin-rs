@@ -324,24 +324,9 @@ impl View {
 
     fn editable(app: &App, resource: &Resource) -> Result<()> {
         ensure!(!app.calendar.busy(), "Calendar sync in progress");
-        ensure!(
-            resource.conflict.is_none(),
-            "Resolve this event's sync conflict first (c)"
-        );
-        if let Some(url) = &resource.collection {
-            ensure!(
-                app.calendar.data().collections.iter().any(|c| &c.url == url
-                    && c.writable
-                    && app
-                        .config
-                        .calendar
-                        .caldav
-                        .iter()
-                        .any(|account| account.url == c.account)),
-                "Calendar is read-only or no longer configured"
-            );
-        }
-        Ok(())
+        app.calendar
+            .data()
+            .editable(resource, &app.config.calendar.caldav)
     }
 
     pub fn begin_form(&mut self, app: &App, id: Option<&str>, note: Option<String>) -> Result<()> {
@@ -491,23 +476,32 @@ impl View {
                 .context("Event no longer exists")?;
             Self::editable(app, resource)?;
         }
-        let id = app.calendar.update(&app.storage, |data| {
-            if let Some(id) = &form.id {
-                let resource = data
-                    .resources
-                    .iter_mut()
-                    .find(|r| &r.id == id)
-                    .context("Event no longer exists")?;
-                resource.source = draft.build(Some(&resource.source))?;
-                Ok(id.clone())
+        let mut saved_id = None;
+        let result = app.calendar.update(&app.storage, |data| {
+            let id = if let Some(id) = &form.id {
+                data.update_event(id, &draft, &app.config.calendar.caldav)?;
+                id.clone()
             } else {
-                let resource =
-                    Resource::new(draft.build(None)?, form.choices[form.collection].0.clone());
-                let id = resource.id.clone();
-                data.resources.push(resource);
-                Ok(id)
-            }
-        })?;
+                data.create_event(
+                    &draft,
+                    form.choices[form.collection].0.clone(),
+                    &app.config.calendar.caldav,
+                )?
+            };
+            saved_id = Some(id.clone());
+            Ok(id)
+        });
+        if result.as_ref().err().is_some_and(|error| {
+            error
+                .downcast_ref::<crate::operation::OperationError>()
+                .is_some_and(|error| {
+                    error.code == crate::operation::ErrorCode::PartialCompletion
+                        && error.details["published"] == true
+                })
+        }) {
+            form.id = saved_id;
+        }
+        let id = result?;
         form.id = Some(id.clone());
         if let Some(note) = &form.note {
             store::toggle_note_link(&app.storage, note, &id)
@@ -529,42 +523,13 @@ impl View {
             .context("Event no longer exists")?;
         Self::editable(app, resource)?;
         app.calendar.update(&app.storage, |data| {
-            if let Some(resource) = data.resources.iter_mut().find(|r| r.id == id) {
-                if resource.remote.is_some() {
-                    resource.deleted = true;
-                } else {
-                    data.resources.retain(|r| r.id != id);
-                }
-            }
-            Ok(())
+            data.delete_event(id, &app.config.calendar.caldav)
         })
     }
 
     fn resolve_conflict(&mut self, app: &mut App, id: &str, keep_local: bool) -> Result<()> {
-        app.calendar.update(&app.storage, |data| {
-            let resource = data
-                .resources
-                .iter_mut()
-                .find(|r| r.id == id)
-                .context("Event no longer exists")?;
-            let conflict = resource
-                .conflict
-                .take()
-                .context("No conflict for this event")?;
-            if keep_local {
-                resource.remote = conflict.remote;
-                if resource.deleted && resource.remote.is_none() {
-                    data.resources.retain(|r| r.id != id);
-                }
-            } else if let Some(remote) = conflict.remote {
-                resource.source.clone_from(&remote.source);
-                resource.remote = Some(remote);
-                resource.deleted = false;
-            } else {
-                data.resources.retain(|r| r.id != id);
-            }
-            Ok(())
-        })
+        app.calendar
+            .update(&app.storage, |data| data.resolve_conflict(id, keep_local))
     }
 
     fn dialog_event(

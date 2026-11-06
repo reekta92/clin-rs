@@ -13,8 +13,12 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod mutations;
+
 fn failure(error: anyhow::Error, cancelled: &AtomicBool) -> anyhow::Error {
-    if cancelled.load(Ordering::Relaxed) {
+    if crate::operation::error_code(&error) != ErrorCode::PartialCompletion
+        && cancelled.load(Ordering::Relaxed)
+    {
         OperationError::new(ErrorCode::Interrupted, "Calendar operation cancelled").into()
     } else if error.downcast_ref::<OperationError>().is_some()
         || error.downcast_ref::<std::io::Error>().is_some()
@@ -66,6 +70,48 @@ pub(super) fn run(context: &CommandContext, action: CalendarCmd) -> Result<Outpu
     let _signal = super::input::InterruptGuard::new(&cancelled)?;
     let store = Store::load(&storage).map_err(|error| failure(error, &cancelled))?;
     match action {
+        CalendarCmd::Events {
+            action:
+                CalendarEventsCmd::Create {
+                    content,
+                    collection,
+                },
+        } => mutations::create(context, &storage, store, content, collection, &cancelled),
+        CalendarCmd::Events {
+            action: CalendarEventsCmd::Update { target, content },
+        } => mutations::update(context, &storage, store, target, content, &cancelled),
+        CalendarCmd::Events {
+            action: CalendarEventsCmd::Delete { target, yes },
+        } => {
+            ensure!(
+                yes,
+                OperationError::new(ErrorCode::InvalidInput, "Deleting an event requires --yes")
+            );
+            let super::CalendarEventTarget {
+                id,
+                if_match,
+                scope,
+            } = target;
+            mutations::mutate(&storage, store, Some(&if_match), &cancelled, |data| {
+                mutations::series_scope(data.resource(&id)?, scope)?;
+                data.delete_event(&id, &context.config.calendar.caldav)?;
+                Ok(json!({"id": id, "deleted": true,
+                    "pending_sync": data.resources.iter().any(|item| item.id == id && item.deleted)}))
+            })
+        }
+        CalendarCmd::Conflicts {
+            action:
+                CalendarConflictsCmd::Resolve {
+                    id,
+                    if_match,
+                    choice,
+                },
+        } => mutations::mutate(&storage, store, Some(&if_match), &cancelled, |data| {
+            data.resolve_conflict(&id, matches!(choice, super::CalendarConflictChoice::Local))?;
+            Ok(json!({"id": id, "resolved": true, "choice": match choice {
+                super::CalendarConflictChoice::Local => "local", super::CalendarConflictChoice::Remote => "remote",
+            }}))
+        }),
         CalendarCmd::Events {
             action: CalendarEventsCmd::Get { id, raw },
         } => {

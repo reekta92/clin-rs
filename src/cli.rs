@@ -98,7 +98,7 @@ pub enum Command {
         #[command(subcommand)]
         action: BasesCmd,
     },
-    /// Inspect saved calendar resources and bounded occurrence ranges.
+    /// Manage saved calendar resources and bounded occurrence ranges.
     Calendar {
         #[command(subcommand)]
         action: CalendarCmd,
@@ -355,6 +355,34 @@ pub enum CalendarConflictsCmd {
         #[command(flatten)]
         page: Pagination,
     },
+    Resolve {
+        id: String,
+        #[arg(long)]
+        if_match: String,
+        /// Explicitly keep local changes or adopt the saved remote version/deletion.
+        #[arg(long, value_enum)]
+        choice: CalendarConflictChoice,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum CalendarConflictChoice {
+    Local,
+    Remote,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum CalendarScope {
+    Series,
+}
+
+#[derive(Args, Debug)]
+pub struct CalendarEventTarget {
+    pub id: String,
+    #[arg(long)]
+    pub if_match: String,
+    #[arg(long, value_enum)]
+    pub scope: Option<CalendarScope>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -371,6 +399,27 @@ pub enum CalendarEventsCmd {
         /// Write the saved iCalendar source without an envelope.
         #[arg(long, conflicts_with = "json")]
         raw: bool,
+    },
+    /// Create an event from JSON title/start/end and optional location/description/repeat.
+    Create {
+        #[command(flatten)]
+        content: ContentInput,
+        /// Exact discovered writable collection URL; omit for a local-only event.
+        #[arg(long)]
+        collection: Option<String>,
+    },
+    /// Apply JSON field changes while retaining unowned iCalendar properties.
+    Update {
+        #[command(flatten)]
+        target: CalendarEventTarget,
+        #[command(flatten)]
+        content: ContentInput,
+    },
+    Delete {
+        #[command(flatten)]
+        target: CalendarEventTarget,
+        #[arg(long)]
+        yes: bool,
     },
 }
 

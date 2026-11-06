@@ -184,7 +184,7 @@ clin notes trash archive/renamed.md --yes
 
 Copy preserves source bytes, Unix permissions, and dependent subnotes. Move and rename preserve dependent subnote ownership. A failure after primary publication reports `partial_completion` with publication details. Trash uses the operating system backend and requires `--yes`.
 
-## Calendar inspection
+## Calendar
 
 ```sh
 clin calendar events list --json
@@ -198,7 +198,23 @@ clin calendar occurrences --from 2026-10-01 --until 2026-11-01 --json
 
 Calendar inspection requires the Calendar feature. Commands read the saved per-vault store without creating it or contacting a server. Event resource IDs remain stable UUIDs, distinct from iCalendar UIDs. Event lists sort by resource ID; `--deleted` includes pending remote deletions. `events get --raw` returns exact saved iCalendar source, including retained extension properties. Results include an opaque `revision` over the complete saved Calendar store bytes; any stored Calendar change invalidates that revision. Unsupported store versions and private support-directory aliases fail explicitly.
 
-Occurrence queries require an explicit half-open local-date range: `--from` is included and `--until` is excluded. Positive-duration events ending exactly at the first midnight are excluded. Timed events include RFC 3339 local times with offsets and UTC instants; all-day events use date strings and exclusive end dates, with null UTC fields. Recurrence and timezone handling reuse the TUI engine. Existing per-series expansion limits and a shared 10,000-occurrence aggregate limit produce warnings and partial-completion status when exceeded. Linked public notes sort deterministically; unavailable associations also produce partial completion. Pagination applies after expansion and sorting. Collections and conflicts expose saved state only. Calendar mutation, explicit export, and synchronization commands are subsequent delivery steps.
+Occurrence queries require an explicit half-open local-date range: `--from` is included and `--until` is excluded. Positive-duration events ending exactly at the first midnight are excluded. Timed events include RFC 3339 local times with offsets and UTC instants; all-day events use date strings and exclusive end dates, with null UTC fields. Recurrence and timezone handling reuse the TUI engine. Existing per-series expansion limits and a shared 10,000-occurrence aggregate limit produce warnings and partial-completion status when exceeded. Linked public notes sort deterministically; unavailable associations also produce partial completion. Pagination applies after expansion and sorting. Collections and conflict inspection expose saved state only.
+
+```sh
+clin calendar events create --body '{"title":"Review","start":"2026-11-06","end":"2026-11-07"}' --json
+clin calendar events create --input event.json --collection https://calendar.example/events/ --json
+clin calendar events update EVENT_ID --if-match REVISION --body '{"title":"Updated"}'
+clin calendar events update EVENT_ID --if-match REVISION --scope series --body '{"repeat":"FREQ=WEEKLY;COUNT=4"}'
+clin calendar events delete EVENT_ID --if-match REVISION --scope series --yes
+clin calendar conflicts resolve EVENT_ID --if-match REVISION --choice local
+clin calendar conflicts resolve EVENT_ID --if-match REVISION --choice remote
+```
+
+Creation accepts JSON `title`, `start`, and `end`, plus optional `location`, `description`, and `repeat` strings. Updates accept any subset of those fields; omitted fields remain unchanged, empty strings clear optional fields, and unknown fields or null values fail. Titles stay literal. Dates and times follow the native Calendar editor: all-day `YYYY-MM-DD` dates with an exclusive end, local `YYYY-MM-DDTHH:MM`, or RFC 3339 times with offsets. Start and end must have matching kinds and a positive duration. Creation without `--collection` stays local; an explicit collection must be discovered, writable, and associated with a configured account.
+
+Updates, deletions, and conflict choices require the latest whole-store `--if-match` revision. Updates/deletions involving a recurring series require `--scope series`; no individual-occurrence editing is available. Native rescheduling restrictions for series with exceptions remain in force. The same Calendar domain methods serve the TUI and CLI, retain UID and unowned iCalendar properties, and check collection permissions and unresolved conflicts. No-op updates retain exact stored bytes and revisions. Deletion requires `--yes`; previously synchronized resources retain a pending deletion for the next sync, while local resources are removed. Note associations are retained.
+
+Conflict resolution always requires `--choice local` or `--choice remote`. Local keeps pending edits and adopts the observed remote baseline; remote adopts the saved remote source or deletion. Resolving does not contact a server. Ordinary mutations reject pending document recovery and coordinate with Calendar sync and other writers. Results include the resulting revision, `changed`, and publication state; a failure after publication retains the committed result. TUI creation also retains its published ID on a finalization failure, so a form retry does not create a duplicate event. Calendar import/export, explicit note-link setters, and synchronization remain subsequent delivery steps.
 
 ## Bases
 

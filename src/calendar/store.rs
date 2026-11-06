@@ -1,5 +1,6 @@
 //! Per-vault events. Note associations live in note properties so renames retain them.
 use super::ical::{self, Occurrence};
+use crate::operation::{ErrorCode, OperationError};
 use crate::storage::Storage;
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -15,7 +16,7 @@ use std::{
 const STORE_LIMIT: usize = 64 * 1024 * 1024;
 pub const NOTE_PROPERTY: &str = "calendar-events";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
     pub account: String,
     pub url: String,
@@ -23,19 +24,19 @@ pub struct Collection {
     pub writable: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remote {
     pub href: String,
     pub etag: String,
     pub source: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     pub remote: Option<Remote>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resource {
     pub id: String,
     pub source: String,
@@ -60,9 +61,24 @@ impl Resource {
     pub fn dirty(&self) -> bool {
         self.deleted || self.remote.as_ref().is_none_or(|r| r.source != self.source)
     }
+
+    pub(crate) fn recurring(&self) -> Result<bool> {
+        Ok(ical::parse(&self.source)?
+            .components
+            .iter()
+            .any(|component| {
+                component.name == "VEVENT"
+                    && component.properties.iter().any(|property| {
+                        matches!(
+                            property.name.as_str(),
+                            "RRULE" | "RDATE" | "EXDATE" | "RECURRENCE-ID"
+                        )
+                    })
+            }))
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Data {
     pub version: u32,
     pub resources: Vec<Resource>,
@@ -76,6 +92,143 @@ impl Default for Data {
             resources: Vec::new(),
             collections: Vec::new(),
         }
+    }
+}
+
+impl Data {
+    pub(crate) fn resource(&self, id: &str) -> Result<&Resource> {
+        self.resources
+            .iter()
+            .find(|resource| resource.id == id)
+            .ok_or_else(|| {
+                OperationError::new(ErrorCode::NotFound, "Event no longer exists").into()
+            })
+    }
+
+    fn writable_collection(
+        &self,
+        url: Option<&str>,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        if let Some(url) = url {
+            ensure!(
+                self.collections
+                    .iter()
+                    .any(|collection| collection.url == url
+                        && collection.writable
+                        && accounts
+                            .iter()
+                            .any(|account| account.url == collection.account)),
+                OperationError::new(
+                    ErrorCode::PermissionDenied,
+                    "Calendar is read-only or no longer configured"
+                )
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn editable(
+        &self,
+        resource: &Resource,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        ensure!(
+            resource.conflict.is_none(),
+            OperationError::new(
+                ErrorCode::StaleRevision,
+                "Resolve this event's sync conflict first (c)"
+            )
+        );
+        self.writable_collection(resource.collection.as_deref(), accounts)
+    }
+
+    pub(crate) fn create_event(
+        &mut self,
+        draft: &ical::Draft,
+        collection: Option<String>,
+        accounts: &[super::dav::Account],
+    ) -> Result<String> {
+        self.writable_collection(collection.as_deref(), accounts)?;
+        let resource = Resource::new(draft.build(None)?, collection);
+        let id = resource.id.clone();
+        self.resources.push(resource);
+        Ok(id)
+    }
+
+    pub(crate) fn update_event(
+        &mut self,
+        id: &str,
+        draft: &ical::Draft,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        let resource = self.resource(id)?;
+        self.editable(resource, accounts)?;
+        ensure!(
+            !resource.deleted,
+            OperationError::new(ErrorCode::InvalidInput, "Event is pending deletion")
+        );
+        if ical::Draft::from_source(&resource.source)? == *draft {
+            return Ok(());
+        }
+        let source = draft.build(Some(&resource.source))?;
+        self.resources
+            .iter_mut()
+            .find(|resource| resource.id == id)
+            .expect("event checked")
+            .source = source;
+        Ok(())
+    }
+
+    pub(crate) fn delete_event(
+        &mut self,
+        id: &str,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        let resource = self.resource(id)?;
+        self.editable(resource, accounts)?;
+        if resource.remote.is_some() {
+            self.resources
+                .iter_mut()
+                .find(|resource| resource.id == id)
+                .expect("event checked")
+                .deleted = true;
+        } else {
+            self.resources.retain(|resource| resource.id != id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_conflict(&mut self, id: &str, keep_local: bool) -> Result<()> {
+        let resource = self
+            .resources
+            .iter_mut()
+            .find(|resource| resource.id == id)
+            .ok_or_else(|| OperationError::new(ErrorCode::NotFound, "Event no longer exists"))?;
+        if !keep_local
+            && let Some(remote) = resource
+                .conflict
+                .as_ref()
+                .and_then(|conflict| conflict.remote.as_ref())
+        {
+            ical::uid(&ical::parse(&remote.source)?)?;
+        }
+        let conflict = resource.conflict.take().ok_or_else(|| {
+            OperationError::new(ErrorCode::InvalidInput, "No conflict for this event")
+        })?;
+        if keep_local {
+            resource.remote = conflict.remote;
+            if resource.deleted && resource.remote.is_none() {
+                self.resources.retain(|resource| resource.id != id);
+            }
+        } else if let Some(remote) = conflict.remote {
+            resource.source.clone_from(&remote.source);
+            resource.remote = Some(remote);
+            resource.deleted = false;
+        } else {
+            self.resources.retain(|resource| resource.id != id);
+        }
+        Ok(())
     }
 }
 
@@ -118,6 +271,21 @@ impl Store {
         crate::storage::documents::source_revision(self.baseline.as_deref().unwrap_or_default())
     }
 
+    pub(crate) fn check_revision(&self, expected: &str) -> Result<()> {
+        crate::storage::documents::check_source_revision(&self.source_revision(), expected)
+    }
+
+    pub(crate) fn check_current(&self, storage: &Storage) -> Result<()> {
+        ensure!(
+            read_store(storage)? == self.baseline,
+            OperationError::new(
+                ErrorCode::StaleRevision,
+                "Calendar changed on disk; reload before saving"
+            )
+        );
+        Ok(())
+    }
+
     pub fn load(storage: &Storage) -> Result<Self> {
         let baseline = read_store(storage)?;
         let data: Data = baseline
@@ -149,20 +317,28 @@ impl Store {
 
     /// Caller holds calendar_guard through read/modify/write, including a sync's network requests.
     pub fn save_locked(&mut self, storage: &Storage, data: Data) -> Result<()> {
-        ensure!(
-            read_store(storage)? == self.baseline,
-            "Calendar changed on disk; reload before saving"
-        );
+        self.check_current(storage)?;
+        if data == *self.data {
+            return Ok(());
+        }
         let bytes = serde_json::to_vec_pretty(&data)?;
         ensure!(bytes.len() <= STORE_LIMIT, "Calendar store exceeds 64 MiB");
-        crate::fsutil::atomic_write_with_mode(
+        let publication = crate::fsutil::atomic_write_with_mode(
             &storage.data_dir.join(".clin/calendar.json"),
             &bytes,
             0o600,
-        )?;
-        self.data = Arc::new(data);
-        self.baseline = Some(bytes);
-        Ok(())
+        );
+        if publication.is_ok()
+            || publication.as_ref().err().is_some_and(|error| {
+                error.downcast_ref::<OperationError>().is_some_and(|error| {
+                    error.code == ErrorCode::PartialCompletion && error.details["published"] == true
+                })
+            })
+        {
+            self.data = Arc::new(data);
+            self.baseline = Some(bytes);
+        }
+        publication
     }
 }
 
@@ -229,17 +405,21 @@ impl Service {
         storage: &Storage,
         edit: impl FnOnce(&mut Data) -> Result<T>,
     ) -> Result<T> {
-        ensure!(!self.busy(), "Calendar sync in progress");
+        ensure!(
+            !self.busy(),
+            OperationError::new(ErrorCode::Busy, "Calendar sync in progress")
+        );
         self.ensure_loaded(storage)?;
         let _guard = storage.calendar_guard()?;
         let store = self.store.as_mut().expect("calendar loaded");
         let mut data = (*store.data).clone();
         let result = edit(&mut data)?;
-        store.save_locked(storage, data)?;
+        let publication = store.save_locked(storage, data);
         self.cache = None;
         self.revision = self.revision.wrapping_add(1);
         self.event_job = None;
         self.event_error = None;
+        publication?;
         Ok(result)
     }
 

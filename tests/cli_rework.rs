@@ -115,6 +115,272 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn calendar_event_writes_are_revision_checked_noops_and_explicitly_scoped() {
+    let vault = Vault::new();
+    let created = vault.json(&["calendar", "events", "create", "--body",
+        r#"{"title":"Literal {date}","start":"2026-11-06","end":"2026-11-07","repeat":"FREQ=DAILY;COUNT=2"}"#]);
+    let id = created["id"].as_str().unwrap();
+    let first_revision = created["revision"].as_str().unwrap();
+    let path = vault.root.join(".clin/calendar.json");
+    let before = fs::read(&path).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "events",
+            "update",
+            id,
+            "--if-match",
+            first_revision,
+            "--body",
+            r#"{"title":"Changed"}"#,
+        ]),
+        2,
+        "invalid_input",
+    );
+    let unchanged = vault.json(&[
+        "calendar",
+        "events",
+        "update",
+        id,
+        "--if-match",
+        first_revision,
+        "--scope",
+        "series",
+        "--body",
+        r#"{"title":"Literal {date}"}"#,
+    ]);
+    assert_eq!(unchanged["changed"], false);
+    assert_eq!(unchanged["revision"], created["revision"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    for input in [
+        r#"{"title":null}"#,
+        r#"{"unknown":true}"#,
+        r#"{"end":"2026-11-05"}"#,
+    ] {
+        error(
+            vault.run(&[
+                "--json",
+                "calendar",
+                "events",
+                "update",
+                id,
+                "--if-match",
+                first_revision,
+                "--scope",
+                "series",
+                "--body",
+                input,
+            ]),
+            2,
+            "invalid_input",
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let changed = vault.json(&[
+        "calendar",
+        "events",
+        "update",
+        id,
+        "--if-match",
+        first_revision,
+        "--scope",
+        "series",
+        "--body",
+        r#"{"title":"Changed","description":"line one\nline two"}"#,
+    ]);
+    assert_eq!(changed["changed"], true);
+    assert_ne!(changed["revision"], created["revision"]);
+    assert_eq!(
+        vault.json(&["calendar", "events", "get", id])["event"]["title"],
+        "Changed"
+    );
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "events",
+            "delete",
+            id,
+            "--if-match",
+            first_revision,
+            "--scope",
+            "series",
+            "--yes",
+        ]),
+        4,
+        "stale_revision",
+    );
+    let revision = changed["revision"].as_str().unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "events",
+            "delete",
+            id,
+            "--if-match",
+            revision,
+            "--scope",
+            "series",
+        ]),
+        2,
+        "invalid_input",
+    );
+    vault.json(&[
+        "calendar",
+        "events",
+        "delete",
+        id,
+        "--if-match",
+        revision,
+        "--scope",
+        "series",
+        "--yes",
+    ]);
+    assert_eq!(vault.json(&["calendar", "events", "list"])["total"], 0);
+}
+
+#[test]
+fn calendar_mutations_preserve_extensions_and_require_recovery_and_writable_collections() {
+    let vault = Vault::new();
+    let id = "00000000-0000-4000-8000-000000000001";
+    let source = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:preserve\r\nSUMMARY:Original\r\nDTSTART;VALUE=DATE:20261106\r\nDTEND;VALUE=DATE:20261107\r\nX-CUSTOM:retain\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    let path = vault.root.join(".clin/calendar.json");
+    let mut data = serde_json::json!({"version":1,"resources":[{"id":id,"source":source,"collection":null,
+        "remote":null,"deleted":false,"conflict":null}],"collections":[]});
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let revision = vault.json(&["calendar", "events", "get", id])["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    vault.json(&[
+        "calendar",
+        "events",
+        "update",
+        id,
+        "--if-match",
+        &revision,
+        "--body",
+        r#"{"title":"Updated"}"#,
+    ]);
+    let updated = vault.json(&["calendar", "events", "get", id]);
+    let source = updated["source"].as_str().unwrap();
+    assert!(
+        source.contains("X-CUSTOM:retain")
+            && source.contains("BEGIN:VALARM")
+            && source.contains("UID:preserve")
+    );
+    data = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["resources"][0]["collection"] = serde_json::json!("https://calendar.example/events/");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let revision = vault.json(&["calendar", "events", "get", id])["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = fs::read(&path).unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "events",
+            "update",
+            id,
+            "--if-match",
+            &revision,
+            "--body",
+            r#"{"title":"Forbidden"}"#,
+        ]),
+        8,
+        "permission_denied",
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "events",
+            "create",
+            "--body",
+            r#"{"title":"Blocked","start":"2026-11-06","end":"2026-11-07"}"#,
+        ]),
+        5,
+        "recovery_required",
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn calendar_conflict_choices_preserve_local_edits_and_remote_deletions() {
+    let vault = Vault::new();
+    let id = "00000000-0000-4000-8000-000000000001";
+    let local = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:conflict\r\nSUMMARY:Local\r\nDTSTART;VALUE=DATE:20261106\r\nDTEND;VALUE=DATE:20261107\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let remote = local.replace("SUMMARY:Local", "SUMMARY:Remote");
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    let path = vault.root.join(".clin/calendar.json");
+    for choice in ["local", "remote", "deleted"] {
+        let incoming = if choice == "deleted" {
+            Value::Null
+        } else {
+            serde_json::json!({"href":"/events/a.ics","etag":"\"new\"","source":remote})
+        };
+        let data = serde_json::json!({"version":1,"collections":[],"resources":[{
+            "id":id,"source":local,"collection":null,"remote":null,"deleted":false,"conflict":{"remote":incoming}
+        }]});
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let revision = vault.json(&["calendar", "events", "get", id])["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        error(
+            vault.run(&[
+                "--json",
+                "calendar",
+                "events",
+                "update",
+                id,
+                "--if-match",
+                &revision,
+                "--body",
+                r#"{"title":"Blocked"}"#,
+            ]),
+            4,
+            "stale_revision",
+        );
+        vault.json(&[
+            "calendar",
+            "conflicts",
+            "resolve",
+            id,
+            "--if-match",
+            &revision,
+            "--choice",
+            if choice == "deleted" {
+                "remote"
+            } else {
+                choice
+            },
+        ]);
+        assert_eq!(vault.json(&["calendar", "conflicts", "list"])["total"], 0);
+        if choice == "deleted" {
+            assert_eq!(vault.json(&["calendar", "events", "list"])["total"], 0);
+        } else {
+            assert_eq!(
+                vault.json(&["calendar", "events", "get", id])["source"],
+                if choice == "local" { local } else { &remote }
+            );
+        }
+    }
+}
+
+#[test]
 fn calendar_reads_are_headless_preserve_resources_and_use_bounded_half_open_ranges() {
     let vault = Vault::new();
     let before = snapshot(vault.directory.path());
