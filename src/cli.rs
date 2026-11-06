@@ -347,6 +347,44 @@ pub enum CalendarCmd {
         #[command(subcommand)]
         action: CalendarConflictsCmd,
     },
+    /// Import validated iCalendar series as local events; conflicting UIDs fail.
+    Import {
+        source: PathBuf,
+        #[arg(long)]
+        if_match: Option<String>,
+    },
+    /// Export all active events to an explicit filesystem output.
+    Export {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    Links {
+        #[command(subcommand)]
+        action: CalendarLinksCmd,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct CalendarLinkTarget {
+    pub id: String,
+    pub note: String,
+    /// Optional revision of the note, not the Calendar store.
+    #[arg(long)]
+    pub if_match: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CalendarLinksCmd {
+    Add {
+        #[command(flatten)]
+        target: CalendarLinkTarget,
+    },
+    Remove {
+        #[command(flatten)]
+        target: CalendarLinkTarget,
+    },
 }
 
 #[derive(Subcommand, Debug)]

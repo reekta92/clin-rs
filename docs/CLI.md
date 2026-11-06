@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, and Calendar inspection have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, and Calendar have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -214,7 +214,19 @@ Creation accepts JSON `title`, `start`, and `end`, plus optional `location`, `de
 
 Updates, deletions, and conflict choices require the latest whole-store `--if-match` revision. Updates/deletions involving a recurring series require `--scope series`; no individual-occurrence editing is available. Native rescheduling restrictions for series with exceptions remain in force. The same Calendar domain methods serve the TUI and CLI, retain UID and unowned iCalendar properties, and check collection permissions and unresolved conflicts. No-op updates retain exact stored bytes and revisions. Deletion requires `--yes`; previously synchronized resources retain a pending deletion for the next sync, while local resources are removed. Note associations are retained.
 
-Conflict resolution always requires `--choice local` or `--choice remote`. Local keeps pending edits and adopts the observed remote baseline; remote adopts the saved remote source or deletion. Resolving does not contact a server. Ordinary mutations reject pending document recovery and coordinate with Calendar sync and other writers. Results include the resulting revision, `changed`, and publication state; a failure after publication retains the committed result. TUI creation also retains its published ID on a finalization failure, so a form retry does not create a duplicate event. Calendar import/export, explicit note-link setters, and synchronization remain subsequent delivery steps.
+Conflict resolution always requires `--choice local` or `--choice remote`. Local keeps pending edits and adopts the observed remote baseline; remote adopts the saved remote source or deletion. Resolving does not contact a server. Ordinary mutations reject pending document recovery and coordinate with Calendar sync and other writers. Results include the resulting revision, `changed`, and publication state; a failure after publication retains the committed result. TUI creation also retains its published ID on a finalization failure, so a form retry does not create a duplicate event.
+
+```sh
+clin calendar import events.ics --if-match CALENDAR_REVISION --json
+clin calendar export --output events.ics --json
+clin calendar export --output events.ics --overwrite
+clin calendar links add EVENT_ID Note.md --if-match NOTE_REVISION --json
+clin calendar links remove EVENT_ID Note.md --if-match NOTE_REVISION --json
+```
+
+Import reads a regular UTF-8 file of at most 16 MiB and validates every series before publication. At most 10,000 series are accepted. Events import into Local; identical local UID/source pairs are skipped, while differing duplicate UIDs reject the entire batch. The optional import revision checks the whole Calendar store. Export includes every active series, preserves component extensions, and deduplicates identical timezone definitions; conflicting timezones or duplicate UIDs refuse export. It requires an explicit output path, creates a new file by default, and replaces an existing file only with `--overwrite`, preserving its permissions.
+
+Note links are idempotent setters over Markdown `calendar-events` frontmatter. Add requires an active event; remove permits orphan cleanup after an event was deleted. The optional `--if-match` checks the note's exact-source revision. Results return that note `revision` and a separate `calendar_revision`. Unrelated frontmatter, comments, line endings, and the body are preserved through native property validation. Malformed link lists and incompatible property declarations fail before publication. Repeated form saves also retain an existing association. Bounded headless synchronization remains a subsequent delivery step.
 
 ## Bases
 
@@ -488,4 +500,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Calendar mutations and synchronization, visual domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Calendar synchronization, visual domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.

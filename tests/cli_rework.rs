@@ -115,6 +115,225 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn calendar_import_export_preserves_components_and_rejects_uid_collisions_as_a_batch() {
+    let vault = Vault::new();
+    let source = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nX-CUSTOM:zone\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:z-first\r\nSUMMARY:First\r\nDTSTART;VALUE=DATE:20261106\r\nDTEND;VALUE=DATE:20261107\r\nX-CUSTOM:event\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:z-second\r\nSUMMARY:Second\r\nDTSTART:20261106T120000Z\r\nDTEND:20261106T130000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let input = vault.directory.path().join("events.ics");
+    fs::write(&input, source).unwrap();
+    let first = vault.json(&["calendar", "import", input.to_str().unwrap()]);
+    assert_eq!(first["imported"], 2);
+    assert_eq!(first["ids"].as_array().unwrap().len(), 2);
+    let path = vault.root.join(".clin/calendar.json");
+    let before = fs::read(&path).unwrap();
+    let repeated = vault.json(&[
+        "calendar",
+        "import",
+        input.to_str().unwrap(),
+        "--if-match",
+        first["revision"].as_str().unwrap(),
+    ]);
+    assert_eq!(repeated["imported"], 0);
+    assert_eq!(repeated["changed"], false);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let output = vault.directory.path().join("export.ics");
+    let args = ["calendar", "export", "--output", output.to_str().unwrap()];
+    assert_eq!(vault.json(&args)["events"], 2);
+    let exported = fs::read_to_string(&output).unwrap();
+    assert_eq!(exported.matches("BEGIN:VTIMEZONE").count(), 1);
+    assert!(exported.contains("X-CUSTOM:event") && exported.contains("X-CUSTOM:zone"));
+    error(
+        vault.command().arg("--json").args(args).output().unwrap(),
+        4,
+        "destination_exists",
+    );
+    fs::write(&output, "retain until explicit overwrite").unwrap();
+    assert!(
+        vault
+            .command()
+            .args(args)
+            .arg("--overwrite")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(&output).unwrap(), exported);
+    fs::write(
+        &input,
+        source
+            .replace("UID:z-second", "UID:a-new")
+            .replace("SUMMARY:First", "SUMMARY:Conflict"),
+    )
+    .unwrap();
+    error(
+        vault.run(&["--json", "calendar", "import", input.to_str().unwrap()]),
+        4,
+        "stale_revision",
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(vault.json(&["calendar", "events", "list"])["total"], 2);
+    fs::write(&input, "invalid calendar").unwrap();
+    error(
+        vault.run(&["--json", "calendar", "import", input.to_str().unwrap()]),
+        2,
+        "invalid_input",
+    );
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    error(
+        vault.run(&["--json", "calendar", "import", input.to_str().unwrap()]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let mut duplicate: Value = serde_json::from_slice(&before).unwrap();
+    let mut item = duplicate["resources"][0].clone();
+    item["id"] = serde_json::json!("00000000-0000-4000-8000-000000000001");
+    duplicate["resources"].as_array_mut().unwrap().push(item);
+    fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
+    let missing = vault.directory.path().join("ambiguous.ics");
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "export",
+            "--output",
+            missing.to_str().unwrap(),
+        ]),
+        4,
+        "ambiguous_target",
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
+fn calendar_note_links_are_guarded_idempotent_setters_and_can_remove_orphans() {
+    let vault = Vault::new();
+    let event = vault.json(&[
+        "calendar",
+        "events",
+        "create",
+        "--body",
+        r#"{"title":"Link","start":"2026-11-06","end":"2026-11-07"}"#,
+    ]);
+    let id = event["id"].as_str().unwrap();
+    let original = "\u{feff}---\r\n# retain\r\ncustom: {kept: true}\r\n---\r\nBody\tline\r\n";
+    let note = vault.root.join("note.md");
+    fs::write(&note, original).unwrap();
+    let initial = vault.json(&["notes", "get", "note.md"]);
+    let linked = vault.json(&[
+        "calendar",
+        "links",
+        "add",
+        id,
+        "note.md",
+        "--if-match",
+        initial["revision"].as_str().unwrap(),
+    ]);
+    assert_eq!(linked["changed"], true);
+    assert_eq!(linked["calendar_revision"], event["revision"]);
+    assert_eq!(
+        linked["revision"],
+        vault.json(&["notes", "get", "note.md"])["revision"]
+    );
+    let before = fs::read(&note).unwrap();
+    assert_eq!(
+        vault.json(&["calendar", "links", "add", id, "note.md"])["changed"],
+        false
+    );
+    assert_eq!(fs::read(&note).unwrap(), before);
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "links",
+            "remove",
+            id,
+            "note.md",
+            "--if-match",
+            initial["revision"].as_str().unwrap(),
+        ]),
+        4,
+        "stale_revision",
+    );
+    vault.json(&[
+        "calendar",
+        "links",
+        "remove",
+        id,
+        "note.md",
+        "--if-match",
+        linked["revision"].as_str().unwrap(),
+    ]);
+    let unlinked = fs::read_to_string(&note).unwrap();
+    assert!(
+        unlinked.contains("# retain")
+            && unlinked.contains("custom: {kept: true}")
+            && unlinked.ends_with("Body\tline\r\n")
+    );
+    assert!(!unlinked.contains("calendar-events"));
+    assert_eq!(
+        vault.json(&["calendar", "links", "remove", id, "note.md"])["changed"],
+        false
+    );
+    vault.json(&["calendar", "links", "add", id, "note.md"]);
+    vault.json(&[
+        "calendar",
+        "events",
+        "delete",
+        id,
+        "--if-match",
+        event["revision"].as_str().unwrap(),
+        "--yes",
+    ]);
+    vault.json(&["calendar", "links", "remove", id, "note.md"]);
+    let before = fs::read(&note).unwrap();
+    error(
+        vault.run(&["--json", "calendar", "links", "add", id, "note.md"]),
+        3,
+        "not_found",
+    );
+    assert_eq!(fs::read(&note).unwrap(), before);
+    fs::write(&note, "---\ncalendar-events: [3]\n---\nBody").unwrap();
+    let before = fs::read(&note).unwrap();
+    error(
+        vault.run(&["--json", "calendar", "links", "remove", id, "note.md"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read(&note).unwrap(), before);
+    let event = vault.json(&[
+        "calendar",
+        "events",
+        "create",
+        "--body",
+        r#"{"title":"Type validation","start":"2026-11-06","end":"2026-11-07"}"#,
+    ]);
+    fs::write(&note, original).unwrap();
+    fs::create_dir(vault.root.join(".obsidian")).unwrap();
+    fs::write(
+        vault.root.join(".obsidian/types.json"),
+        r#"{"types":{"calendar-events":"number"}}"#,
+    )
+    .unwrap();
+    error(
+        vault.run(&[
+            "--json",
+            "calendar",
+            "links",
+            "add",
+            event["id"].as_str().unwrap(),
+            "note.md",
+        ]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(fs::read_to_string(&note).unwrap(), original);
+}
+
+#[test]
 fn calendar_event_writes_are_revision_checked_noops_and_explicitly_scoped() {
     let vault = Vault::new();
     let created = vault.json(&["calendar", "events", "create", "--body",

@@ -70,6 +70,24 @@ pub(super) fn run(context: &CommandContext, action: CalendarCmd) -> Result<Outpu
     let _signal = super::input::InterruptGuard::new(&cancelled)?;
     let store = Store::load(&storage).map_err(|error| failure(error, &cancelled))?;
     match action {
+        CalendarCmd::Import { source, if_match } => {
+            let source = crate::storage::documents::read_bounded_text(&source, ical::MAX_BYTES)?;
+            let resources = ical::prepare_import(&source, &cancelled)
+                .map_err(|error| failure(error, &cancelled))?;
+            mutations::mutate(&storage, store, if_match.as_deref(), &cancelled, |data| {
+                let ids = data.import_events(resources, &cancelled)?;
+                Ok(json!({"imported": ids.len(), "ids": ids}))
+            })
+        }
+        CalendarCmd::Export { output, overwrite } => {
+            mutations::export(store, output, overwrite, &cancelled)
+        }
+        CalendarCmd::Links {
+            action: super::CalendarLinksCmd::Add { target },
+        } => mutations::link(&storage, store, target, true, &cancelled),
+        CalendarCmd::Links {
+            action: super::CalendarLinksCmd::Remove { target },
+        } => mutations::link(&storage, store, target, false, &cancelled),
         CalendarCmd::Events {
             action:
                 CalendarEventsCmd::Create {

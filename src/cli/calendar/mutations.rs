@@ -4,7 +4,8 @@ use crate::calendar::{
     store::{Data, Resource, Store},
 };
 use crate::cli::{
-    CalendarEventTarget, CalendarScope, ContentInput, context::CommandContext, output::Output,
+    CalendarEventTarget, CalendarLinkTarget, CalendarScope, ContentInput, context::CommandContext,
+    output::Output,
 };
 use crate::operation::{ErrorCode, OperationError};
 use crate::storage::Storage;
@@ -12,6 +13,76 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) fn link(
+    storage: &Storage,
+    store: Store,
+    target: CalendarLinkTarget,
+    linked: bool,
+    cancelled: &AtomicBool,
+) -> Result<Output> {
+    crate::cli::notes::note_path(storage, &target.note)?;
+    let writer = storage.saved_data_writer()?;
+    let _calendar = storage.calendar_guard()?;
+    store.check_current(storage)?;
+    if linked {
+        ensure!(
+            !store.data.resource(&target.id)?.deleted,
+            OperationError::new(ErrorCode::InvalidInput, "Event is pending deletion")
+        );
+    }
+    let baseline = storage.load_document(&target.note)?;
+    if let Some(expected) = target.if_match {
+        baseline.check_revision(&expected)?;
+    }
+    let ids = crate::calendar::store::note_link_ids(baseline.source())
+        .map_err(|error| failure(error, cancelled))?;
+    let changes = crate::calendar::store::note_link_changes(ids, &target.id, linked);
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        OperationError::new(
+            ErrorCode::Interrupted,
+            "Calendar note-link edit cancelled before publication"
+        )
+    );
+    let source = storage.properties_source(&baseline, &changes)?;
+    let output = Output::new(
+        json!({"id": target.id, "path": target.note, "linked": linked,
+        "revision": crate::storage::documents::source_revision(source.as_bytes()),
+        "calendar_revision": store.source_revision(), "changed": source != baseline.source(), "persisted": true}),
+        format!("{}\t{}\n", target.note, target.id),
+    )?;
+    output.after_publication(writer.save_document(&baseline, &source).map(|_| ()))
+}
+
+pub(super) fn export(
+    store: Store,
+    output: std::path::PathBuf,
+    overwrite: bool,
+    cancelled: &AtomicBool,
+) -> Result<Output> {
+    let (source, count) = store
+        .data
+        .export_events(cancelled)
+        .map_err(|error| failure(error, cancelled))?;
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        OperationError::new(
+            ErrorCode::Interrupted,
+            "Calendar export cancelled before publication"
+        )
+    );
+    let result = Output::new(
+        json!({"path": output, "events": count, "revision": store.source_revision(),
+        "persisted": true}),
+        format!("{}\n", output.display()),
+    )?;
+    result.after_publication(if overwrite {
+        crate::fsutil::atomic_write_preserving_permissions(&output, source.as_bytes())
+    } else {
+        crate::fsutil::atomic_create(&output, source.as_bytes())
+    })
+}
 
 pub(super) fn mutate(
     storage: &Storage,

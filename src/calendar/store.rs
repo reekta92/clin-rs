@@ -96,6 +96,123 @@ impl Default for Data {
 }
 
 impl Data {
+    pub(crate) fn import_events(
+        &mut self,
+        sources: Vec<String>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<String>> {
+        let mut known = BTreeMap::new();
+        for resource in self
+            .resources
+            .iter()
+            .filter(|resource| !resource.deleted && resource.collection.is_none())
+        {
+            ensure!(
+                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                OperationError::new(ErrorCode::Interrupted, "Calendar import cancelled")
+            );
+            let document = ical::parse(&resource.source)?;
+            ensure!(
+                known
+                    .insert(ical::uid(&document)?, document.to_string())
+                    .is_none(),
+                OperationError::new(
+                    ErrorCode::AmbiguousTarget,
+                    "Local calendar contains duplicate event UIDs"
+                )
+            );
+        }
+        let mut additions = Vec::new();
+        for source in sources {
+            ensure!(
+                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                OperationError::new(ErrorCode::Interrupted, "Calendar import cancelled")
+            );
+            let document = ical::parse(&source)?;
+            let uid = ical::uid(&document)?;
+            let source = document.to_string();
+            if let Some(existing) = known.get(&uid) {
+                ensure!(
+                    *existing == source,
+                    OperationError::new(
+                        ErrorCode::StaleRevision,
+                        format!(
+                            "Event UID {uid} already exists with different content; existing event retained"
+                        )
+                    )
+                );
+                continue;
+            }
+            known.insert(uid, source.clone());
+            additions.push(Resource::new(source, None));
+        }
+        let ids = additions
+            .iter()
+            .map(|resource| resource.id.clone())
+            .collect();
+        self.resources.extend(additions);
+        Ok(ids)
+    }
+
+    pub(crate) fn export_events(
+        &self,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(String, usize)> {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
+        );
+        let mut out = ical::parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//clin//Calendar//EN\r\nEND:VCALENDAR\r\n",
+        )?;
+        let mut count = 0;
+        let mut zones = BTreeMap::new();
+        let mut uids = std::collections::HashSet::new();
+        for r in self.resources.iter().filter(|r| !r.deleted) {
+            ensure!(
+                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
+            );
+            ensure!(
+                uids.insert(ical::uid(&ical::parse(&r.source)?)?),
+                OperationError::new(
+                    ErrorCode::AmbiguousTarget,
+                    "Calendars contain duplicate event UIDs; export would be ambiguous"
+                )
+            );
+            for c in ical::parse(&r.source)?.components {
+                if c.name == "VTIMEZONE" {
+                    let id = ical::value(&c, "TZID")
+                        .context("VTIMEZONE requires TZID")?
+                        .to_owned();
+                    let source = ical::Document {
+                        properties: Vec::new(),
+                        components: vec![c.clone()],
+                    }
+                    .to_string();
+                    if let Some(previous) = zones.insert(id, source.clone()) {
+                        ensure!(
+                            previous == source,
+                            OperationError::new(
+                                ErrorCode::AmbiguousTarget,
+                                "Calendars contain conflicting timezone definitions"
+                            )
+                        );
+                        continue;
+                    }
+                }
+                out.components.push(c);
+            }
+            count += 1;
+        }
+        let source = out.to_string();
+        ensure!(
+            source.len() <= ical::MAX_BYTES,
+            "Export exceeds 16 MiB; existing file retained"
+        );
+        Ok((source, count))
+    }
+
     pub(crate) fn resource(&self, id: &str) -> Result<&Resource> {
         self.resources
             .iter()
@@ -522,77 +639,20 @@ impl Service {
     }
 
     pub fn import(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
-        let mut source = String::new();
-        fs::File::open(path)?
-            .take((ical::MAX_BYTES + 1) as u64)
-            .read_to_string(&mut source)?;
-        let resources = ical::split_import(&source)?;
-        // Validate every series before committing any of the import.
-        for source in &resources {
-            ical::Draft::from_source(source)?;
-            let date = chrono::Local::now().date_naive();
-            ical::occurrences(
-                source,
-                "import",
-                date,
-                date.succ_opt().context("Date out of range")?,
-            )?;
-        }
+        let source = crate::storage::documents::read_bounded_text(path, ical::MAX_BYTES)?;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let resources = ical::prepare_import(&source, &cancelled)?;
         self.update(storage, |data| {
-            let mut count = 0;
-            for source in resources {
-                let uid = ical::uid(&ical::parse(&source)?)?;
-                if let Some(existing) = data.resources.iter().find(|r| !r.deleted && r.collection.is_none() && ical::parse(&r.source).and_then(|d| ical::uid(&d)).is_ok_and(|id| id == uid)) {
-                    ensure!(ical::parse(&existing.source)?.to_string() == source, "Event UID {uid} already exists with different content; existing event retained");
-                    continue;
-                }
-                data.resources.push(Resource::new(source, None));
-                count += 1;
-            }
-            Ok(count)
+            data.import_events(resources, &cancelled)
+                .map(|ids| ids.len())
         })
     }
 
     pub fn export(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
         self.ensure_loaded(storage)?;
-        let mut out = ical::parse(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//clin//Calendar//EN\r\nEND:VCALENDAR\r\n",
-        )?;
-        let mut count = 0;
-        let mut zones = BTreeMap::new();
-        let mut uids = std::collections::HashSet::new();
-        for r in self.data().resources.iter().filter(|r| !r.deleted) {
-            ensure!(
-                uids.insert(ical::uid(&ical::parse(&r.source)?)?),
-                "Calendars contain duplicate event UIDs; export would be ambiguous"
-            );
-            for c in ical::parse(&r.source)?.components {
-                if c.name == "VTIMEZONE" {
-                    let id = ical::value(&c, "TZID")
-                        .context("VTIMEZONE requires TZID")?
-                        .to_owned();
-                    let source = ical::Document {
-                        properties: Vec::new(),
-                        components: vec![c.clone()],
-                    }
-                    .to_string();
-                    if let Some(previous) = zones.insert(id, source.clone()) {
-                        ensure!(
-                            previous == source,
-                            "Calendars contain conflicting timezone definitions"
-                        );
-                        continue;
-                    }
-                }
-                out.components.push(c);
-            }
-            count += 1;
-        }
-        let source = out.to_string();
-        ensure!(
-            source.len() <= ical::MAX_BYTES,
-            "Export exceeds 16 MiB; existing file retained"
-        );
+        let (source, count) = self
+            .data()
+            .export_events(&std::sync::atomic::AtomicBool::new(false))?;
         crate::fsutil::atomic_create(path, source.as_bytes())
             .context("Export requires a new file path; existing files are never overwritten")?;
         Ok(count)
@@ -708,9 +768,29 @@ pub(crate) fn note_links_cancelled(
 }
 
 pub fn toggle_note_link(storage: &Storage, note: &str, resource: &str) -> Result<()> {
+    edit_note_link(storage, note, resource, None)
+}
+
+pub fn set_note_link(storage: &Storage, note: &str, resource: &str, linked: bool) -> Result<()> {
+    edit_note_link(storage, note, resource, Some(linked))
+}
+
+fn edit_note_link(
+    storage: &Storage,
+    note: &str,
+    resource: &str,
+    linked: Option<bool>,
+) -> Result<()> {
     let baseline = storage.load_document(note)?;
-    let parsed = crate::frontmatter::properties::PropertyDocument::parse(baseline.source())?;
-    let mut ids = match parsed.properties.get(NOTE_PROPERTY) {
+    let ids = note_link_ids(baseline.source())?;
+    let linked = linked.unwrap_or_else(|| !ids.iter().any(|id| id == resource));
+    storage.save_properties(&baseline, &note_link_changes(ids, resource, linked))?;
+    Ok(())
+}
+
+pub(crate) fn note_link_ids(source: &str) -> Result<Vec<String>> {
+    let parsed = crate::frontmatter::properties::PropertyDocument::parse(source)?;
+    let ids = match parsed.properties.get(NOTE_PROPERTY) {
         None => Vec::new(),
         Some(value) => value
             .as_sequence()
@@ -721,17 +801,31 @@ pub fn toggle_note_link(storage: &Storage, note: &str, resource: &str) -> Result
         ids.iter().all(|v| v.as_str().is_some()),
         "calendar-events must contain strings"
     );
-    if ids.iter().any(|v| v.as_str() == Some(resource)) {
-        ids.retain(|v| v.as_str() != Some(resource));
-    } else {
-        ids.push(serde_yaml_ng::Value::String(resource.into()));
+    Ok(ids
+        .into_iter()
+        .map(|id| id.as_str().expect("string checked").to_owned())
+        .collect())
+}
+
+pub(crate) fn note_link_changes(
+    mut ids: Vec<String>,
+    resource: &str,
+    linked: bool,
+) -> Vec<(String, Option<serde_yaml_ng::Value>)> {
+    if ids.iter().any(|id| id == resource) == linked {
+        return Vec::new();
     }
-    storage.save_properties(
-        &baseline,
-        &[(
-            NOTE_PROPERTY.into(),
-            (!ids.is_empty()).then_some(serde_yaml_ng::Value::Sequence(ids)),
-        )],
-    )?;
-    Ok(())
+    if linked {
+        ids.push(resource.to_owned());
+    } else {
+        ids.retain(|id| id != resource);
+    }
+    vec![(
+        NOTE_PROPERTY.into(),
+        (!ids.is_empty()).then(|| {
+            serde_yaml_ng::Value::Sequence(
+                ids.into_iter().map(serde_yaml_ng::Value::String).collect(),
+            )
+        }),
+    )]
 }

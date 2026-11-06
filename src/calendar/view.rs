@@ -504,7 +504,7 @@ impl View {
         let id = result?;
         form.id = Some(id.clone());
         if let Some(note) = &form.note {
-            store::toggle_note_link(&app.storage, note, &id)
+            store::set_note_link(&app.storage, note, &id, true)
                 .context("Event saved; could not link note")?;
             app.refresh_note_single(None, note);
             form.note = None;

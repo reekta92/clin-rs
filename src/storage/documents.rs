@@ -407,7 +407,7 @@ impl Storage {
         self.save_document(baseline, &updated)
     }
 
-    fn properties_source(
+    pub(crate) fn properties_source(
         &self,
         baseline: &DocumentSnapshot,
         changes: &[(String, Option<serde_yaml_ng::Value>)],

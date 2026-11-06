@@ -84,6 +84,8 @@ Headless Calendar inspection reads the existing store directly and shares occurr
 
 `calendar::store::Data` owns event creation, guarded series edits/deletion, collection permissions, and conflict choices. TUI forms and headless mutations call those methods. CLI mutations hold recovery/document coordination before Calendar coordination and check the whole-store revision before editing; publication rechecks exact store bytes. Unchanged data preserves its original representation. The store adopts successfully published state even if durability finalization fails, while CLI output and TUI form identity retain the committed outcome.
 
+Native and headless iCalendar transfer share bounded series preparation, atomic batch UID checks, and component/timezone export formatting. Note-link toggles and explicit setters share the Calendar property parser and changes; guarded Markdown storage owns lossless source generation and type validation. Event forms use an idempotent add so retrying a saved association cannot toggle it off.
+
 ## Event Loop Structure
 
 ### Main Loop (`lib.rs` → `run_app()`)

@@ -389,6 +389,10 @@ fn note_properties_preserve_body_and_links_survive_note_rename() {
     let id = uuid::Uuid::new_v4().to_string();
     store::toggle_note_link(&storage, "Note.md", &id).unwrap();
     assert_eq!(store::note_links(&storage).unwrap()[&id], ["Note.md"]);
+    let linked = fs::read(storage.note_path("Note.md")).unwrap();
+    store::set_note_link(&storage, "Note.md", &id, true).unwrap();
+    store::set_note_link(&storage, "Note.md", &id, true).unwrap();
+    assert_eq!(fs::read(storage.note_path("Note.md")).unwrap(), linked);
     let renamed = storage.rename_note("Note.md", "Renamed").unwrap();
     assert_eq!(
         store::note_links(&storage).unwrap()[&id],

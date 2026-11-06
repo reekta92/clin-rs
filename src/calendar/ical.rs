@@ -147,6 +147,32 @@ pub fn split_import(source: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+pub(crate) fn prepare_import(
+    source: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<String>> {
+    let resources = split_import(source)?;
+    // Validate every series before committing any of the import.
+    for source in &resources {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::Interrupted,
+                "Calendar import cancelled"
+            )
+        );
+        Draft::from_source(source)?;
+        let date = Local::now().date_naive();
+        occurrences(
+            source,
+            "import",
+            date,
+            date.succ_opt().context("Date out of range")?,
+        )?;
+    }
+    Ok(resources)
+}
+
 fn event(c: &RawComponent<'_>) -> Event {
     let typed: icalendar::CalendarComponent = c.clone().into();
     typed.as_event().expect("VEVENT checked by caller").clone()
