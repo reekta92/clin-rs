@@ -115,6 +115,325 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn graph_queries_use_public_path_identities_and_shared_link_resolution_without_writes() {
+    use serde_json::json;
+    let vault = Vault::new();
+    for directory in ["a", "b", "folder", ".clin"] {
+        fs::create_dir(vault.root.join(directory)).unwrap();
+    }
+    for (path, source) in [
+        (
+            "root.md",
+            "---\nrelated: '[[b/Same]]'\n---\n[[Same]] [[a/Same|alias]] [[a/Same|again]]\n[encoded](folder/Note%20A.md#section)\n[[folder/source]]\n![picture](asset.png)\n[[root#Self]] [[missing]] [[secret.clin]] [[.clin/private]]\n[external](https://example.com/) `[[not-a-link]]`\n",
+        ),
+        ("a/Same.md", "# Same title\n"),
+        ("b/Same.md", "# Same title\n"),
+        ("folder/Note A.md", "# Encoded path\n"),
+        (
+            "folder/source.md",
+            "[back](../root.md) [local](Note%20A.md)\n",
+        ),
+        (".clin/private.md", "# Private\n"),
+        (".hidden.md", "# Hidden\n"),
+        ("secret.clin", "retained legacy payload"),
+    ] {
+        fs::write(vault.root.join(path), source).unwrap();
+    }
+    fs::write(vault.root.join("asset.png"), [0, 255, 1]).unwrap();
+    let before = snapshot(vault.directory.path());
+    let nodes = vault.json(&["graph", "nodes"]);
+    let paths: Vec<_> = nodes["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "a/Same.md",
+            "asset.png",
+            "b/Same.md",
+            "folder/Note A.md",
+            "folder/source.md",
+            "root.md"
+        ]
+    );
+    assert_eq!(nodes["total"], 6);
+    assert_eq!(nodes["complete"], true);
+    let first = vault.json(&["graph", "nodes", "--limit", "2"]);
+    let second = vault.json(&["graph", "nodes", "--limit", "2", "--offset", "2"]);
+    assert_eq!(
+        first["items"],
+        json!(&nodes["items"].as_array().unwrap()[..2])
+    );
+    assert_eq!(first["next_offset"], 2);
+    assert_eq!(
+        second["items"],
+        json!(&nodes["items"].as_array().unwrap()[2..4])
+    );
+
+    let edges = vault.json(&["graph", "edges"]);
+    let items = edges["items"].as_array().unwrap();
+    assert_eq!(edges, vault.json(&["graph", "edges"]));
+    let relation = |source: &str, target: &str, kind: &str| {
+        items
+            .iter()
+            .filter(|edge| {
+                edge["source"] == source && edge["target"] == target && edge["kind"] == kind
+            })
+            .count()
+    };
+    assert_eq!(relation("root.md", "a/Same.md", "link"), 1);
+    assert_eq!(relation("root.md", "b/Same.md", "link"), 1);
+    assert_eq!(relation("root.md", "folder/Note A.md", "link"), 1);
+    assert_eq!(relation("root.md", "asset.png", "embed"), 1);
+    assert_eq!(relation("root.md", "root.md", "link"), 1);
+    assert_eq!(relation("folder/source.md", "root.md", "link"), 1);
+    assert_eq!(relation("folder/source.md", "folder/Note A.md", "link"), 1);
+    for link in ["Same", "missing", "secret.clin", ".clin/private"] {
+        assert!(items.iter().any(|edge| edge["source"] == "root.md"
+            && edge["link"] == link
+            && edge["target"].is_null()));
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|edge| edge["link"] == "not-a-link" || edge["link"] == "https://example.com/")
+    );
+    for edge in items {
+        if let Some(target) = edge["target"].as_str() {
+            assert!(paths.contains(&target));
+        }
+    }
+    assert_eq!(
+        vault.json(&["graph", "edges", "--limit", "2", "--offset", "1"])["items"],
+        json!(&items[1..3])
+    );
+    let neighbors = vault.json(&["graph", "neighbors", "root.md"]);
+    let neighbors = neighbors["items"].as_array().unwrap();
+    assert_eq!(neighbors.len(), 6);
+    assert!(neighbors.contains(&json!({"path":"root.md","incoming":true,"outgoing":true})));
+    assert!(
+        neighbors.contains(&json!({"path":"folder/source.md","incoming":true,"outgoing":true}))
+    );
+    assert!(neighbors.contains(&json!({"path":"asset.png","incoming":false,"outgoing":true})));
+    assert_eq!(
+        vault.json(&[
+            "graph",
+            "neighbors",
+            "root.md",
+            "--limit",
+            "2",
+            "--offset",
+            "1"
+        ])["items"],
+        json!(&neighbors[1..3])
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
+fn graph_export_preserves_partial_truth_and_requires_explicit_replacement() {
+    let vault = Vault::new();
+    fs::write(vault.root.join("good.md"), "# Good\n").unwrap();
+    fs::write(
+        vault.root.join("broken.md"),
+        "---\nvalue: [\n---\n[[good]]\n",
+    )
+    .unwrap();
+    let before = snapshot(&vault.root);
+    let output = vault.run(&["--json", "graph", "nodes"]);
+    assert_eq!(output.status.code(), Some(7));
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["data"]["complete"], false);
+    assert_eq!(envelope["data"]["total"], Value::Null);
+    assert_eq!(envelope["data"]["items"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        envelope["warnings"].as_array().unwrap().as_slice(),
+        &[] as &[Value]
+    );
+    let path = vault.directory.path().join("graph.json");
+    let arguments = [
+        "--json",
+        "graph",
+        "export",
+        "--output",
+        path.to_str().unwrap(),
+    ];
+    let exported = vault.run(&arguments);
+    assert_eq!(exported.status.code(), Some(7));
+    let result: Value = serde_json::from_slice(&exported.stdout).unwrap();
+    assert_eq!(result["data"]["persisted"], true);
+    assert_eq!(result["data"]["nodes"], 2);
+    assert_eq!(result["data"]["complete"], false);
+    let document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(document["schema_version"], 1);
+    assert_eq!(document["complete"], false);
+    assert_eq!(document["nodes"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        document["warnings"].as_array().unwrap().as_slice(),
+        &[] as &[Value]
+    );
+    fs::write(&path, "retain this until explicit overwrite").unwrap();
+    error(vault.run(&arguments), 4, "destination_exists");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "retain this until explicit overwrite"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let overwritten = vault
+        .command()
+        .args(arguments)
+        .arg("--overwrite")
+        .output()
+        .unwrap();
+    assert_eq!(overwritten.status.code(), Some(7));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+        document
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+    assert_eq!(snapshot(&vault.root), before);
+}
+
+#[test]
+fn graph_export_includes_all_nodes_and_edges_beyond_the_default_page() {
+    let vault = Vault::new();
+    let mut source = String::new();
+    for index in 0..205 {
+        let path = format!("target-{index:03}.md");
+        fs::write(vault.root.join(&path), "# Target\n").unwrap();
+        source.push_str(&format!("[[{path}]]\n"));
+    }
+    fs::write(vault.root.join("root.md"), source).unwrap();
+    let nodes = vault.json(&["graph", "nodes"]);
+    assert_eq!(nodes["total"], 206);
+    assert_eq!(nodes["items"].as_array().unwrap().len(), 200);
+    let edges = vault.json(&["graph", "edges"]);
+    assert_eq!(edges["total"], 205);
+    assert_eq!(edges["items"].as_array().unwrap().len(), 200);
+    let path = vault.directory.path().join("complete-graph.json");
+    let result = vault.json(&["graph", "export", "--output", path.to_str().unwrap()]);
+    assert_eq!(result["nodes"], 206);
+    assert_eq!(result["edges"], 205);
+    let exported: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(exported["nodes"].as_array().unwrap().len(), 206);
+    assert_eq!(exported["edges"].as_array().unwrap().len(), 205);
+    assert_eq!(exported["complete"], true);
+    assert!(!vault.root.join(".clin").exists());
+}
+
+#[test]
+fn graph_commands_validate_targets_features_and_do_not_initialize_empty_vaults() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    assert_eq!(vault.json(&["graph", "nodes"])["total"], 0);
+    assert_eq!(vault.json(&["graph", "edges"])["total"], 0);
+    error(
+        vault.run(&["--json", "graph", "neighbors", "missing.md"]),
+        3,
+        "not_found",
+    );
+    error(
+        vault.run(&["--json", "graph", "neighbors", "../outside.md"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+    let commands = vault.json(&["capabilities"]);
+    for name in [
+        "graph nodes",
+        "graph edges",
+        "graph neighbors",
+        "graph export",
+    ] {
+        assert!(
+            commands["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["command"] == name && entry["json"] == true)
+        );
+    }
+    fs::write(&vault.config, "[features]\ngraph_view=false\n").unwrap();
+    let before = snapshot(vault.directory.path());
+    error(
+        vault.run(&["--json", "graph", "nodes"]),
+        6,
+        "feature_disabled",
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_queries_exclude_symlinks_private_aliases_and_legacy_payloads() {
+    use std::os::unix::fs::symlink;
+    let vault = Vault::new();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(vault.root.join(".clin")).unwrap();
+    fs::write(outside.path().join("outside.md"), "# Outside\n").unwrap();
+    fs::write(vault.root.join(".clin/private.md"), "# Private\n").unwrap();
+    fs::write(
+        vault.root.join("good.md"),
+        "[[alias]] [[private/private]] [[escape/outside]] [[secret.clin]]\n",
+    )
+    .unwrap();
+    fs::write(vault.root.join("secret.clin"), "legacy payload retained").unwrap();
+    symlink("good.md", vault.root.join("alias.md")).unwrap();
+    symlink(".clin", vault.root.join("private")).unwrap();
+    symlink(outside.path(), vault.root.join("escape")).unwrap();
+    let nodes = vault.json(&["graph", "nodes"]);
+    assert_eq!(nodes["total"], 1);
+    assert_eq!(nodes["items"][0]["path"], "good.md");
+    let edges = vault.json(&["graph", "edges"]);
+    assert!(
+        edges["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|edge| edge["target"].is_null())
+    );
+    error(
+        vault.run(&["--json", "graph", "neighbors", "alias.md"]),
+        3,
+        "not_found",
+    );
+    for path in [
+        "private/private.md",
+        "escape/outside.md",
+        ".clin/private.md",
+    ] {
+        error(
+            vault.run(&["--json", "graph", "neighbors", path]),
+            2,
+            "invalid_input",
+        );
+    }
+    error(
+        vault.run(&["--json", "graph", "neighbors", "secret.clin"]),
+        6,
+        "unsupported",
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("secret.clin")).unwrap(),
+        "legacy payload retained"
+    );
+}
+
+#[test]
 fn calendar_sync_validates_account_selection_and_configuration_without_writes() {
     let missing = Vault::new();
     fs::remove_file(&missing.config).unwrap();

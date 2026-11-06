@@ -1,6 +1,6 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, and Calendar have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
+The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, Calendar, and graph inspection have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -238,6 +238,24 @@ Sync waits for completion. With no selector it uses all configured accounts; `--
 Results include the actual saved `revision`, `changed`, completed `collections`, retained `conflicts` across the saved Calendar store, and acknowledged `remote_writes`. Retained conflicts produce partial status 7 and require an explicit conflict choice. Authentication failures use status 8 (`permission_denied`), timeouts status 9, and server/transport failures status 1 (`internal`); HTTP failures include `http_status` and a `kind`. Errors retain progress in `error.details.result`, including earlier published checkpoints, and `error.details.published` reports whether this run changed saved data. No rollback is implied.
 
 Sync preserves native ETags, conditional PUT/DELETE, same-origin restrictions, and environment-based credential references. It never automatically replays a failed request. If a write may have reached the server without a confirmed local checkpoint, `remote_outcome_uncertain` is true and `pending_resource` identifies it. Pending edits remain saved locally. Inspect remote state before deciding to rerun; the next explicit sync pulls first and reconciles the saved UID and ETag. Password values and remote response bodies are not included in failure output.
+
+## Graph
+
+```sh
+clin graph nodes --json
+clin graph edges --limit 100 --offset 0 --json
+clin graph neighbors folder/Note.md --json
+clin graph export --output graph.json --json
+clin graph export --output graph.json --overwrite --json
+```
+
+Graph commands require `features.graph_view` and read the full public vault metadata snapshot. They use exact vault-relative file paths as node identities, including public attachments, so same-named notes in different folders remain separate. Nodes and neighbors sort by path; edges sort by source, resolved target, original link, and kind. Collection results use ordinary pagination. Queries initialize no storage, launch no terminal/image/physics workers, and maintain no separately saved graph.
+
+Edges contain `source`, resolved `target` or null, original `link`, and `kind` (`link` or `embed`). The shared Markdown/frontmatter parser and link resolver handle relative paths, percent escapes, aliases, headings, and ambiguous names. Missing, ambiguous, private, encrypted, and symlink targets remain unresolved; graph queries never invent destination nodes. Ordinary external Markdown URLs and references inside code spans are excluded by the shared parser. Equivalent edge records are deduplicated. Text edge rows identify unresolved targets explicitly.
+
+`neighbors` requires an existing exact public file path and returns unique neighboring paths with `incoming` and `outgoing` flags. A self-link sets both flags. Unresolved links remain available through `edges` and export without creating neighbors. Relationship changes continue to use ordinary note/link edits.
+
+JSON export includes the complete unpaginated snapshot as `schema_version`, `nodes`, `edges`, `complete`, and `warnings`. It requires an explicit output path, refuses replacement by default, and preserves destination permissions with `--overwrite`. Output is limited to 16 MiB. Metadata property failures retain available nodes and diagnostics: query/export results report `complete: false` and status 7; incomplete collection totals are null. An export can therefore publish a partial snapshot with explicit warnings. Fatal scan failures publish no export. Post-publication durability failures retain the committed output result.
 
 ## Bases
 
@@ -511,4 +529,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Visual domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Canvas/drawing domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.

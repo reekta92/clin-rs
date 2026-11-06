@@ -9,6 +9,7 @@ pub use execute::entrypoint;
 mod discovery;
 mod folders;
 mod goals;
+mod graph;
 mod imports;
 mod input;
 mod keybindings;
@@ -103,6 +104,11 @@ pub enum Command {
         #[command(subcommand)]
         action: CalendarCmd,
     },
+    /// Inspect and export the saved public-vault link graph.
+    Graph {
+        #[command(subcommand)]
+        action: GraphCmd,
+    },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
     /// Inspect public file metadata, including attachments and visual documents.
@@ -170,6 +176,33 @@ pub enum Command {
     Cache {
         #[command(subcommand)]
         action: CacheCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GraphCmd {
+    /// List every public file as a graph node, including attachments.
+    Nodes {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// List resolved and unresolved saved links and embeds.
+    Edges {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// List incoming and outgoing neighbors of an exact public file path.
+    Neighbors {
+        path: String,
+        #[command(flatten)]
+        page: Pagination,
+    },
+    /// Export the complete, unpaginated graph as JSON.
+    Export {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        overwrite: bool,
     },
 }
 

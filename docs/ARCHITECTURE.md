@@ -405,6 +405,8 @@ src/
 
 Graph construction, physics, spatial indexing, viewport, and rendering live in [`graf`](https://github.com/reekta92/graf). Canvas schema, state, gestures, and rendering live in [`pinstar`](https://github.com/reekta92/pinstar). Drawing state, input, geometry, and rendering live in [`draw-rs`](https://github.com/reekta92/draw-rs). `Cargo.toml` declares dependency requirements and immutable Git revisions; `Cargo.lock` records exact packages. Clin adapters own host integration and guarded document saves. Outline remains local.
 
+Headless graph commands read shared public-vault metadata and its path-based link resolver directly. They expose the complete saved relationship snapshot without constructing Graf's filtered, title-indexed UI graph or starting its workers. File paths identify nodes; unresolved link/embed records retain their original targets. Native metadata diagnostics determine partial-result completeness. Export publishes the full JSON snapshot through the existing atomic filesystem owner, independently of query pagination. Graph relationships remain ordinary saved note/link data.
+
 ## Threading Model
 
 ```

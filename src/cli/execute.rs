@@ -92,6 +92,9 @@ fn execute(cli: Cli) -> Result<()> {
     if let Some(Command::Calendar { action }) = cli.command {
         return super::calendar::run(&context, action)?.write(cli.json);
     }
+    if let Some(Command::Graph { action }) = cli.command {
+        return super::graph::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Vaults { action }) = cli.command {
         return super::vaults::run(&context, action)?.write(cli.json);
     }
@@ -147,6 +150,7 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("goals ")
                     || path.starts_with("bases ")
                     || path.starts_with("calendar ")
+                    || path.starts_with("graph ")
                     || path.starts_with("config ")
                     || path.starts_with("keybinds ")
                     || path.starts_with("storage ")
