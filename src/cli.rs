@@ -324,6 +324,13 @@ pub enum SubnotesCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum CalendarCmd {
+    /// Synchronize configured CalDAV accounts within a total time limit.
+    Sync {
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        timeout: u64,
+    },
     Events {
         #[command(subcommand)]
         action: CalendarEventsCmd,

@@ -226,7 +226,18 @@ clin calendar links remove EVENT_ID Note.md --if-match NOTE_REVISION --json
 
 Import reads a regular UTF-8 file of at most 16 MiB and validates every series before publication. At most 10,000 series are accepted. Events import into Local; identical local UID/source pairs are skipped, while differing duplicate UIDs reject the entire batch. The optional import revision checks the whole Calendar store. Export includes every active series, preserves component extensions, and deduplicates identical timezone definitions; conflicting timezones or duplicate UIDs refuse export. It requires an explicit output path, creates a new file by default, and replaces an existing file only with `--overwrite`, preserving its permissions.
 
-Note links are idempotent setters over Markdown `calendar-events` frontmatter. Add requires an active event; remove permits orphan cleanup after an event was deleted. The optional `--if-match` checks the note's exact-source revision. Results return that note `revision` and a separate `calendar_revision`. Unrelated frontmatter, comments, line endings, and the body are preserved through native property validation. Malformed link lists and incompatible property declarations fail before publication. Repeated form saves also retain an existing association. Bounded headless synchronization remains a subsequent delivery step.
+Note links are idempotent setters over Markdown `calendar-events` frontmatter. Add requires an active event; remove permits orphan cleanup after an event was deleted. The optional `--if-match` checks the note's exact-source revision. Results return that note `revision` and a separate `calendar_revision`. Unrelated frontmatter, comments, line endings, and the body are preserved through native property validation. Malformed link lists and incompatible property declarations fail before publication. Repeated form saves also retain an existing association.
+
+```sh
+clin calendar sync --json
+clin calendar sync --account Work --timeout 60 --json
+```
+
+Sync waits for completion. With no selector it uses all configured accounts; `--account` matches one exact configured name. Missing or ambiguous selections and duplicate selected account URLs fail before network requests. The total deadline defaults to 60 seconds; `--timeout` accepts 1–3600 seconds. Ctrl-C cancels with status 130. Recovery preflight releases document coordination before networking, so ordinary note saves can continue while the separate Calendar lock excludes competing event writes and syncs.
+
+Results include the actual saved `revision`, `changed`, completed `collections`, retained `conflicts` across the saved Calendar store, and acknowledged `remote_writes`. Retained conflicts produce partial status 7 and require an explicit conflict choice. Authentication failures use status 8 (`permission_denied`), timeouts status 9, and server/transport failures status 1 (`internal`); HTTP failures include `http_status` and a `kind`. Errors retain progress in `error.details.result`, including earlier published checkpoints, and `error.details.published` reports whether this run changed saved data. No rollback is implied.
+
+Sync preserves native ETags, conditional PUT/DELETE, same-origin restrictions, and environment-based credential references. It never automatically replays a failed request. If a write may have reached the server without a confirmed local checkpoint, `remote_outcome_uncertain` is true and `pending_resource` identifies it. Pending edits remain saved locally. Inspect remote state before deciding to rerun; the next explicit sync pulls first and reconciles the saved UID and ETag. Password values and remote response bodies are not included in failure output.
 
 ## Bases
 
@@ -500,4 +511,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Calendar synchronization, visual domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Visual domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.

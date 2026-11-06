@@ -86,6 +86,8 @@ Headless Calendar inspection reads the existing store directly and shares occurr
 
 Native and headless iCalendar transfer share bounded series preparation, atomic batch UID checks, and component/timezone export formatting. Note-link toggles and explicit setters share the Calendar property parser and changes; guarded Markdown storage owns lossless source generation and type validation. Event forms use an idempotent add so retrying a saved association cannot toggle it off.
 
+`calendar::dav::sync_with_progress` owns the shared pull/reconcile/conditional-write workflow. Its progress observes actual store checkpoints, including published bytes whose durability finalization failed, and survives dropping a cancelled network future. A pending remote-write marker stays uncertain until a definitive rejection or a saved checkpoint. Headless sync validates account selection and recovery before calling the shared cancellable HTTP runtime with a total deadline; it releases the document writer before networking and retains the Calendar lock. Transport retries and redirects are disabled. Cooperative reconciliation yields let the runtime check interruption and expiry before the next publication.
+
 ## Event Loop Structure
 
 ### Main Loop (`lib.rs` → `run_app()`)

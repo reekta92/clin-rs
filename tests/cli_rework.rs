@@ -115,6 +115,130 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 #[test]
+fn calendar_sync_validates_account_selection_and_configuration_without_writes() {
+    let missing = Vault::new();
+    fs::remove_file(&missing.config).unwrap();
+    let before = snapshot(missing.directory.path());
+    error(missing.run(&["--json", "calendar", "sync"]), 3, "not_found");
+    assert_eq!(snapshot(missing.directory.path()), before);
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    let failure = error(
+        vault.run(&["--json", "calendar", "sync"]),
+        2,
+        "invalid_input",
+    );
+    assert_eq!(failure["details"]["published"], false);
+    assert_eq!(failure["details"]["result"]["remote_writes"], 0);
+    assert_eq!(snapshot(vault.directory.path()), before);
+
+    for (config, args, exit, code) in [
+        (
+            "[[calendar.caldav]]\nname='Work'\nurl='http://127.0.0.1:1/'\n",
+            vec!["--account", "work"],
+            3,
+            "not_found",
+        ),
+        (
+            "[[calendar.caldav]]\nname='Work'\nurl='http://127.0.0.1:1/'\n[[calendar.caldav]]\nname='Work'\nurl='http://127.0.0.1:2/'\n",
+            vec!["--account", "Work"],
+            4,
+            "ambiguous_target",
+        ),
+        (
+            "[[calendar.caldav]]\nname='One'\nurl='https://EXAMPLE.test:443/calendar'\n[[calendar.caldav]]\nname='Two'\nurl='https://example.test/calendar/'\n",
+            vec![],
+            4,
+            "ambiguous_target",
+        ),
+        (
+            "[[calendar.caldav]]\nname='One'\nurl='http://127.0.0.1:1/'\n[[calendar.caldav]]\nname='Two'\nurl='https://example.test/'\nusername='incomplete'\n",
+            vec![],
+            2,
+            "invalid_input",
+        ),
+        (
+            "[[calendar.caldav]]\nname='Work'\nurl='https://user:secret-password@example.test/'\n",
+            vec![],
+            2,
+            "invalid_input",
+        ),
+        (
+            "[[calendar.caldav]]\nname='Work'\nurl='http://127.0.0.1:1/'\nusername='user'\npassword_env='CLIN_CALDAV_TEST_MISSING_PASSWORD'\n",
+            vec![],
+            8,
+            "permission_denied",
+        ),
+    ] {
+        fs::write(&vault.config, config).unwrap();
+        let before = snapshot(vault.directory.path());
+        let output = vault
+            .command()
+            .env_remove("CLIN_CALDAV_TEST_MISSING_PASSWORD")
+            .args(["--json", "calendar", "sync"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("secret-password"));
+        error(output, exit, code);
+        assert_eq!(snapshot(vault.directory.path()), before);
+    }
+}
+
+#[test]
+fn calendar_sync_timeout_bounds_feature_gate_and_recovery_preflight() {
+    let vault = Vault::new();
+    let before = snapshot(vault.directory.path());
+    for timeout in ["0", "3601", "-1", "invalid"] {
+        let output = vault.run(&["calendar", "sync", "--timeout", timeout]);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("error:"));
+    }
+    for timeout in ["1", "3600"] {
+        error(
+            vault.run(&["--json", "calendar", "sync", "--timeout", timeout]),
+            2,
+            "invalid_input",
+        );
+    }
+    assert_eq!(snapshot(vault.directory.path()), before);
+    fs::write(&vault.config, "[features]\ncalendar=false\n").unwrap();
+    let before = snapshot(vault.directory.path());
+    error(
+        vault.run(&["--json", "calendar", "sync"]),
+        6,
+        "feature_disabled",
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+
+    // A refused loopback port makes an accidental network call fail differently.
+    fs::write(&vault.config, "[[calendar.caldav]]\nname='Work'\nurl='http://127.0.0.1:1/'\n[[calendar.caldav]]\nname='Other'\nurl='http://127.0.0.1:2/'\nusername='user'\npassword_env='CLIN_CALDAV_TEST_MISSING_PASSWORD'\n").unwrap();
+    fs::create_dir_all(vault.root.join(".clin/document-recovery-v2")).unwrap();
+    fs::write(
+        vault.root.join(".clin/document-recovery-v2/pending.bin"),
+        "retain",
+    )
+    .unwrap();
+    // The shared preflight owns these coordination files, not saved Calendar data.
+    for lock in ["recovery.lock", "write.lock"] {
+        fs::write(vault.root.join(".clin").join(lock), "").unwrap();
+    }
+    let before = snapshot(vault.directory.path());
+    error(
+        vault
+            .command()
+            .env_remove("CLIN_CALDAV_TEST_MISSING_PASSWORD")
+            .args(["--json", "calendar", "sync", "--account", "Work"])
+            .output()
+            .unwrap(),
+        5,
+        "recovery_required",
+    );
+    assert_eq!(snapshot(vault.directory.path()), before);
+}
+
+#[test]
 fn calendar_import_export_preserves_components_and_rejects_uid_collisions_as_a_batch() {
     let vault = Vault::new();
     let source = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nX-CUSTOM:zone\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:z-first\r\nSUMMARY:First\r\nDTSTART;VALUE=DATE:20261106\r\nDTEND;VALUE=DATE:20261107\r\nX-CUSTOM:event\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:z-second\r\nSUMMARY:Second\r\nDTSTART:20261106T120000Z\r\nDTEND:20261106T130000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -206,6 +330,320 @@ fn calendar_import_export_preserves_components_and_rejects_uid_collisions_as_a_b
         "ambiguous_target",
     );
     assert!(!missing.exists());
+}
+
+#[test]
+#[ignore = "requires CLIN_CALDAV_TEST_URL pointing to postman/simulations/calendar.sim.yaml"]
+fn calendar_sync_cli_simulation() {
+    use reqwest::Method;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    let base = std::env::var("CLIN_CALDAV_TEST_URL").unwrap();
+    let base = base.trim_end_matches('/');
+    let url = reqwest::Url::parse(base).unwrap();
+    assert_eq!(url.scheme(), "http");
+    assert!(matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    ));
+    assert_eq!(url.path(), "/caldav");
+    assert!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let control = |method: Method, path: &str, body: Value| -> Value {
+        runtime.block_on(async {
+            let response = client
+                .request(method, format!("{base}/{path}"))
+                // Preserve raw JSON for the fixture's req.body parser under Postman interception.
+                .header("Content-Type", "text/plain")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let bytes = response.bytes().await.unwrap();
+            if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            }
+        })
+    };
+    control(Method::POST, "__reset", json!({}));
+    let vault = Vault::new();
+    fs::write(
+        &vault.config,
+        format!("{TEST_CONFIG}\n[[calendar.caldav]]\nname='Fixture'\nurl='{base}/'\n"),
+    )
+    .unwrap();
+    let config = fs::read(&vault.config).unwrap();
+    let initial = vault.json(&["calendar", "sync", "--account", "Fixture"]);
+    assert_eq!(initial["collections"], 1);
+    assert_eq!(initial["conflicts"], 0);
+    assert_eq!(initial["remote_writes"], 0);
+    let collection = vault.json(&["calendar", "collections"])["items"][0]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let create = || {
+        vault.json(&[
+            "calendar",
+            "events",
+            "create",
+            "--collection",
+            &collection,
+            "--body",
+            r#"{"title":"Local fixture","start":"2026-11-06","end":"2026-11-07"}"#,
+        ])
+    };
+    let update = |id: &str, title: &str| {
+        let revision = vault.json(&["calendar", "events", "get", id])["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        vault.json(&[
+            "calendar",
+            "events",
+            "update",
+            id,
+            "--if-match",
+            &revision,
+            "--body",
+            &json!({"title":title}).to_string(),
+        ])
+    };
+    let created = create();
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(vault.json(&["calendar", "sync"])["remote_writes"], 1);
+    assert_eq!(
+        vault.json(&["calendar", "events", "get", id])["pending_sync"],
+        false
+    );
+    update(id, "Conditional update");
+    assert_eq!(vault.json(&["calendar", "sync"])["remote_writes"], 1);
+    let event = vault.json(&["calendar", "events", "get", id]);
+    vault.json(&[
+        "calendar",
+        "events",
+        "delete",
+        id,
+        "--if-match",
+        event["revision"].as_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(vault.json(&["calendar", "sync"])["remote_writes"], 1);
+    let state = control(Method::GET, "__state", Value::Null);
+    assert_eq!(state["writes"], 3);
+    assert_eq!(state["events"].as_object().unwrap().len(), 1);
+
+    let path = vault.root.join(".clin/calendar.json");
+    let before = fs::read(&path).unwrap();
+    for (controls, exit, code, status) in [
+        (json!({"auth_failure":true}), 8, "permission_denied", 401),
+        (
+            json!({"auth_failure":false,"fail_method":"REPORT"}),
+            1,
+            "internal",
+            503,
+        ),
+    ] {
+        control(Method::POST, "__configure", controls);
+        let failure = error(vault.run(&["--json", "calendar", "sync"]), exit, code);
+        assert_eq!(failure["details"]["http_status"], status);
+        assert_eq!(failure["details"]["published"], false);
+        assert_eq!(failure["details"]["result"]["remote_writes"], 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(control(Method::GET, "__state", Value::Null)["writes"], 3);
+    }
+    control(
+        Method::POST,
+        "__configure",
+        json!({"fail_method":null,"delay_ms":1500,"delay_method":"REPORT"}),
+    );
+    let started = Instant::now();
+    let failure = error(
+        vault.run(&["--json", "calendar", "sync", "--timeout", "1"]),
+        9,
+        "timeout",
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(failure["details"]["published"], false);
+    assert_eq!(
+        failure["details"]["result"]["remote_outcome_uncertain"],
+        false
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    control(Method::POST, "__configure", json!({"delay_ms":0}));
+
+    // The PUT persists remotely before the fixture delays its response.
+    let created = create();
+    let id = created["id"].as_str().unwrap();
+    let before = fs::read(&path).unwrap();
+    control(
+        Method::POST,
+        "__configure",
+        json!({"delay_ms":1500,"delay_method":"PUT"}),
+    );
+    let failure = error(
+        vault.run(&["--json", "calendar", "sync", "--timeout", "1"]),
+        9,
+        "timeout",
+    );
+    assert_eq!(failure["details"]["published"], false);
+    assert_eq!(
+        failure["details"]["result"]["remote_outcome_uncertain"],
+        true
+    );
+    assert_eq!(failure["details"]["result"]["pending_resource"], id);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        vault.json(&["calendar", "events", "get", id])["pending_sync"],
+        true
+    );
+    let state = control(Method::GET, "__state", Value::Null);
+    assert_eq!(state["writes"], 4);
+    assert!(
+        state["events"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|href| href.ends_with(&format!("{id}.ics")))
+    );
+    control(Method::POST, "__configure", json!({"delay_ms":0}));
+    // Explicit reconciliation discovers the applied create without replaying it.
+    assert_eq!(vault.json(&["calendar", "sync"])["remote_writes"], 0);
+    assert_eq!(control(Method::GET, "__state", Value::Null)["writes"], 4);
+
+    // The first write checkpoints; a second PUT fails without hiding that revision.
+    let first = create();
+    let second = create();
+    control(
+        Method::POST,
+        "__configure",
+        json!({"fail_method":"PUT","fail_after_writes":5}),
+    );
+    let failure = error(vault.run(&["--json", "calendar", "sync"]), 1, "internal");
+    assert_eq!(failure["details"]["http_status"], 503);
+    assert_eq!(failure["details"]["published"], true);
+    assert_eq!(failure["details"]["result"]["changed"], true);
+    assert_eq!(failure["details"]["result"]["remote_writes"], 1);
+    let saved = vault.json(&["calendar", "events", "get", first["id"].as_str().unwrap()]);
+    assert_eq!(failure["details"]["result"]["revision"], saved["revision"]);
+    assert_eq!(saved["pending_sync"], false);
+    assert_eq!(
+        failure["details"]["result"]["pending_resource"],
+        second["id"]
+    );
+    assert_eq!(
+        vault.json(&["calendar", "events", "get", second["id"].as_str().unwrap()])["pending_sync"],
+        true
+    );
+    assert_eq!(control(Method::GET, "__state", Value::Null)["writes"], 5);
+    control(
+        Method::POST,
+        "__configure",
+        json!({"fail_method":null,"fail_after_writes":null}),
+    );
+    vault.json(&["calendar", "sync"]);
+
+    // A conditional update race retains a saved conflict and reports partial success.
+    update(id, "Local race loser");
+    control(Method::POST, "__race", json!({}));
+    for _ in 0..2 {
+        let output = vault.run(&["--json", "calendar", "sync"]);
+        assert_eq!(
+            output.status.code(),
+            Some(7),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["data"]["conflicts"], 1);
+        assert_ne!(
+            envelope["warnings"].as_array().unwrap().as_slice(),
+            &[] as &[Value]
+        );
+        assert_eq!(
+            vault.json(&["calendar", "events", "get", id])["conflict"],
+            true
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        control(
+            Method::POST,
+            "__configure",
+            json!({"delay_ms":3000,"delay_method":"PROPFIND"}),
+        );
+        let before = fs::read(&path).unwrap();
+        let mut child = vault
+            .command()
+            .args(["--json", "calendar", "sync"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        vault.json(&[
+            "notes",
+            "create",
+            "during-sync.md",
+            "--body",
+            "Saved during sync",
+        ]);
+        error(vault.run(&["--json", "calendar", "sync"]), 5, "busy");
+        error(
+            vault.run(&[
+                "--json",
+                "calendar",
+                "events",
+                "create",
+                "--body",
+                r#"{"title":"Blocked","start":"2026-11-06","end":"2026-11-07"}"#,
+            ]),
+            5,
+            "busy",
+        );
+        assert!(
+            Command::new("kill")
+                .args(["-INT", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if child.try_wait().unwrap().is_none() {
+            child.kill().unwrap();
+            panic!("Calendar sync did not cancel");
+        }
+        let failure = error(child.wait_with_output().unwrap(), 130, "interrupted");
+        assert_eq!(failure["details"]["published"], false);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(
+            fs::read_to_string(vault.root.join("during-sync.md"))
+                .unwrap()
+                .contains("Saved during sync")
+        );
+        fs::remove_file(vault.root.join("during-sync.md")).unwrap();
+        control(Method::POST, "__configure", json!({"delay_ms":0}));
+    }
+    assert_eq!(fs::read(&vault.config).unwrap(), config);
+    assert_eq!(fs::read_dir(&vault.root).unwrap().count(), 1);
 }
 
 #[test]

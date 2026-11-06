@@ -14,6 +14,7 @@ use std::sync::{
 };
 
 mod mutations;
+mod sync;
 
 fn failure(error: anyhow::Error, cancelled: &AtomicBool) -> anyhow::Error {
     if crate::operation::error_code(&error) != ErrorCode::PartialCompletion
@@ -68,8 +69,12 @@ pub(super) fn run(context: &CommandContext, action: CalendarCmd) -> Result<Outpu
     let storage = context.storage()?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let _signal = super::input::InterruptGuard::new(&cancelled)?;
+    if let CalendarCmd::Sync { account, timeout } = action {
+        return sync::run(context, &storage, account.as_deref(), timeout, &cancelled);
+    }
     let store = Store::load(&storage).map_err(|error| failure(error, &cancelled))?;
     match action {
+        CalendarCmd::Sync { .. } => unreachable!(),
         CalendarCmd::Import { source, if_match } => {
             let source = crate::storage::documents::read_bounded_text(&source, ical::MAX_BYTES)?;
             let resources = ical::prepare_import(&source, &cancelled)

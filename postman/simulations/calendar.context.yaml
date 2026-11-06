@@ -1,0 +1,94 @@
+purpose:
+  stands_in_for: >-
+    Repository-authored RFC 4791 CalDAV fixtures, with no provider-specific or
+    owning-team contract asserted. No real credentials or accounts are required.
+  unblocks: >-
+    Native and headless synchronization checks for discovery, conditional writes,
+    conflicts, cancellation, uncertain writes, and retained local checkpoints.
+assumptions:
+  - id: conditional-calendar-round-trip
+    status: supported
+    claim: >-
+      Against this fixture, Clin discovers a collection and creates, updates, and
+      deletes events using conditional requests without losing local identities.
+    reason: >-
+      The real CLI and native synchronization owner completed their acceptance
+      tests. The request log contains discovery, REPORT, PUT, GET, and DELETE;
+      saved state and fixture write counts matched the tested outcomes.
+    verification: >-
+      On 2026-11-06 at fingerprint cli-calendar-2026-11-06, both
+      calendar_sync_cli_simulation and caldav_simulation_round_trip_and_conflicts
+      passed against local port 49147. The combined fixture log recorded 123
+      requests, including 12 PUT and two DELETE requests. This establishes caller
+      behavior against this stand-in, not compatibility with a real provider.
+    source: tests/cli_rework.rs::calendar_sync_cli_simulation; src/calendar/tests.rs::caldav_simulation_round_trip_and_conflicts; postman/mocks/caldav/default.js; /tmp/clin-cli-sync-simulation.ndjson
+    updated_at: "2026-11-06"
+  - id: typed-failures-and-retained-checkpoints
+    status: supported
+    claim: >-
+      In the tested authentication, server, and read-timeout scenarios, headless
+      sync returns distinct failures and retains pending edits and saved progress.
+    reason: >-
+      Tests checked HTTP 401/status 8, HTTP 503/status 1, and total timeout/status 9.
+      A later failed PUT retained the earlier published checkpoint and its revision.
+    verification: >-
+      On 2026-11-06 at cli-calendar-2026-11-06, the CLI acceptance passed its
+      failure and revision assertions. The combined log recorded one HTTP 401,
+      three HTTP 503 responses, and the fixture's delayed responses. Both normal
+      sync-selection/recovery process tests passed in the standard suite.
+    source: src/cli/calendar/sync.rs; src/calendar/dav.rs::sync_with_progress; tests/cli_rework.rs::calendar_sync_cli_simulation; /tmp/clin-cli-sync-final-simulation.log
+    updated_at: "2026-11-06"
+  - id: timeout-does-not-establish-write-failure
+    status: supported
+    claim: >-
+      A CLI timeout can occur after this fixture has already persisted a PUT.
+      Clin reports an uncertain outcome and retains the pending local event.
+    reason: >-
+      The fixture delays the response after its state write. The acceptance test
+      observed the new event remotely while local source bytes remained unchanged;
+      the next explicit sync reconciled the UID without another PUT.
+    verification: >-
+      On 2026-11-06 at cli-calendar-2026-11-06, a one-second CLI deadline expired
+      during a 1500 ms PUT response delay. The structured failure identified the
+      pending resource and remote_outcome_uncertain=true. Fixture writes stayed at
+      four after the explicit reconciliation. No automatic replay occurred.
+    source: postman/mocks/caldav/default.js::respond; tests/cli_rework.rs::calendar_sync_cli_simulation; src/calendar/dav.rs::SyncProgress
+    updated_at: "2026-11-06"
+  - id: cancellation-and-calendar-exclusion
+    status: supported
+    claim: >-
+      On Linux in the tested delayed-discovery scenario, SIGINT cancels headless
+      sync while ordinary note writes remain available and competing Calendar
+      writes or syncs return busy.
+    reason: >-
+      The real child process returned interrupted/status 130 with unchanged
+      Calendar bytes. A note was saved during its network wait; competing Calendar
+      operations were refused by the separate Calendar coordination lock.
+    verification: >-
+      On 2026-11-06 at cli-calendar-2026-11-06, the Unix cancellation section of
+      calendar_sync_cli_simulation passed against a three-second PROPFIND delay.
+      The standard HTTP lifecycle tests also proved expiry checks after yields
+      and rejection of late success. Windows/macOS execution remains unverified.
+    source: tests/cli_rework.rs::calendar_sync_cli_simulation; src/http.rs::tests; src/storage/write_guard.rs
+    updated_at: "2026-11-06"
+  - id: real-provider-compatibility
+    status: unknown
+    claim: >-
+      A real configured provider follows all discovery, ETag, write visibility,
+      and failure behavior modeled by this repository-authored fixture.
+    reason: >-
+      No provider-specific contract, owning-team mock discovery, or real account
+      verification was performed. Synthetic protocol evidence cannot establish
+      another service's behavior or credentials and permission requirements.
+    verification: >-
+      Only local Postman simulations and isolated temporary vaults were used.
+      Verify the intended provider's contract and a disposable real calendar before
+      relying on provider compatibility. CLI 1.76.0 has no postman status command;
+      no workspace readiness or publication is asserted.
+    source: postman/simulations/calendar.sim.yaml; postman/mocks/caldav/default.js; docs/CALENDAR.md
+    updated_at: "2026-11-06"
+fingerprints:
+  - id: cli-calendar-2026-11-06
+    date: "2026-11-06"
+    commit: "2754d3a9 (dirty Calendar sync implementation, tests, and fixture)"
+    cli: "1.76.0"
