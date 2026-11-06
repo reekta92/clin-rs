@@ -407,6 +407,8 @@ Graph construction, physics, spatial indexing, viewport, and rendering live in [
 
 Headless graph commands read shared public-vault metadata and its path-based link resolver directly. They expose the complete saved relationship snapshot without constructing Graf's filtered, title-indexed UI graph or starting its workers. File paths identify nodes; unresolved link/embed records retain their original targets. Native metadata diagnostics determine partial-result completeness. Export publishes the full JSON snapshot through the existing atomic filesystem owner, independently of query pagination. Graph relationships remain ordinary saved note/link data.
 
+The pinned Pinstar save codec merges typed `.canvas` edits with the original source by stable IDs, retaining unmodeled root/node/edge fields through saves and history. Its host callback still owns vault validation and guarded publication. Draw's pinned model validates finite document dimensions and element coordinates before serialization; failed saves retain both the saved file and the in-memory draft. Paired adapter tests exercise these guarantees through Clin's existing owners. These dependencies use published immutable upstream revisions; Canvas/Draw CLI mutation surfaces still require their remaining domain validation and operations.
+
 ## Threading Model
 
 ```

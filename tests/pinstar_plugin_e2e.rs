@@ -84,6 +84,41 @@ fn key(c: char) -> crossterm::event::Event {
     ))
 }
 
+#[test]
+fn canvas_host_saves_and_history_preserve_extension_fields() -> anyhow::Result<()> {
+    let original = r#"{"extensions":{"retained":[1,2]},"nodes":[{"type":"text","id":"a","x":1,"y":2,"width":200,"height":100,"text":"Original","title":"Original title","custom":{"nested":true}}],"edges":[{"id":"e","fromNode":"a","toNode":"a","fromEnd":"none","toEnd":"arrow","custom":["keep"]}]}"#;
+    let (mut plugin, path) = make_plugin(original);
+    plugin.state.selection.select_only("a".into());
+    plugin.state.rename_node_id("renamed".into());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(saved["nodes"][0]["id"], "renamed");
+    assert_eq!(saved["nodes"][0]["custom"]["nested"], true);
+    assert_eq!(saved["extensions"]["retained"], serde_json::json!([1, 2]));
+    assert_eq!(saved["edges"][0]["fromNode"], "renamed");
+    assert_eq!(saved["edges"][0]["toNode"], "renamed");
+    assert_eq!(saved["edges"][0]["fromEnd"], "none");
+    assert_eq!(saved["edges"][0]["toEnd"], "arrow");
+    assert_eq!(saved["edges"][0]["custom"], serde_json::json!(["keep"]));
+    assert_eq!(plugin.state.undo_stack.len(), 1);
+    plugin.state.undo()?;
+    let undone: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(undone["nodes"][0]["id"], "a");
+    assert_eq!(undone["nodes"][0]["text"], "Original");
+    assert_eq!(undone["nodes"][0]["title"], "Original title");
+    assert_eq!(undone["nodes"][0]["custom"], saved["nodes"][0]["custom"]);
+    assert_eq!(undone["extensions"], saved["extensions"]);
+    assert_eq!(undone["edges"][0]["fromNode"], "a");
+    assert_eq!(undone["edges"][0]["toNode"], "a");
+    assert_eq!(undone["edges"][0]["toEnd"], "arrow");
+    assert_eq!(undone["edges"][0]["custom"], saved["edges"][0]["custom"]);
+    plugin.state.redo()?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path)?)?,
+        saved
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn canvas_eager_saves_preserve_private_modes_and_leave_readonly_files_untouched()

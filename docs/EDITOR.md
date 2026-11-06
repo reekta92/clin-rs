@@ -53,13 +53,13 @@ Body mutations schedule Markdown preview from `EditorDocument::revision()`.
 never schedule body preview work. Initial open and explicit preview toggles
 remain immediate.
 
-## Mermaid Flowchart Previews
+## Mermaid Diagram Previews
 
 Fenced `mermaid` blocks (backtick or tilde fences) render inline as read-only,
-terminal-native flowcharts through Pinstar. Edit their source in the body, not in
+terminal-native flowcharts, ER, sequence, and state diagrams through Pinstar. Edit their source in the body, not in
 an embedded canvas editor. Diagrams default to **on**. **Alt+m** toggles all
 Mermaid blocks in the main edit preview between diagrams and ordinary code
-blocks, including malformed or non-flowchart blocks. This session-only preference
+blocks, including malformed or unsupported blocks. This session-only preference
 resets to on when clin restarts; list and linked-note previews are unaffected.
 No collapse control is needed: preview scrolling tracks the editor's source line
 and wrapped sub-row, rather than copying screen row numbers. Diagram height may differ from fenced-source height. Source anchors
@@ -72,6 +72,9 @@ Specialized shapes use labelled outlines; HTML/Markdown, icons/images, CSS,
 curves, animation and browser configuration use explicit terminal substitutions.
 Images are placeholders, remote assets are not fetched, links are text and
 callbacks never execute. Substitution notices appear below the diagram.
+Sequence diagrams use numbered participant headers and wrapped message labels;
+ER and state diagrams use the renderer's terminal layouts. The shared preview
+header says "Mermaid diagram" for each supported kind.
 
 Invalid, unsupported, too-wide or oversized diagrams retain their fenced source
 with an explanation, never a silently incomplete graph. Preview limits are

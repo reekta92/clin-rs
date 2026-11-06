@@ -10,6 +10,59 @@ use crossterm::event::{
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
 #[test]
+fn drawing_host_rejects_nonfinite_geometry_before_publication() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = clin::storage::Storage {
+        data_dir: root.path().into(),
+        notes_dir: root.path().into(),
+        config_dir: root.path().join(".clin"),
+        templates_dir: root.path().join("templates"),
+        skip_dir_patterns: vec![],
+        frontmatter_policy: clin::frontmatter::WritePolicy::default(),
+    };
+    let path = root.path().join("art.draw");
+    draw::DrawState::create(&path)?;
+    let original = std::fs::read(&path)?;
+    let mut plugin =
+        DrawPlugin::load(&storage, "art.draw", Keybinds::default(), KeyMatcher::new())?;
+    plugin.state.data.width = f64::INFINITY;
+    assert!(
+        plugin
+            .state
+            .save()
+            .expect_err("non-finite drawing dimensions must fail")
+            .to_string()
+            .contains("finite")
+    );
+    assert_eq!(std::fs::read(&path)?, original);
+    assert!(plugin.state.data.width.is_infinite());
+    plugin.state.data.width = 1000.0;
+    plugin
+        .state
+        .data
+        .elements
+        .push(draw::DrawItem::new(draw::DrawElement::Stroke(
+            draw::Stroke {
+                points: vec![(f64::NAN, 0.0)],
+                color: (1, 2, 3),
+            },
+        )));
+    assert!(
+        plugin
+            .state
+            .save()
+            .expect_err("non-finite element geometry must fail")
+            .to_string()
+            .contains("finite")
+    );
+    assert_eq!(std::fs::read(&path)?, original);
+    assert!(
+        matches!(&plugin.state.data.elements[0].element, draw::DrawElement::Stroke(stroke) if stroke.points[0].0.is_nan())
+    );
+    Ok(())
+}
+
+#[test]
 fn custom_keys_render_save_reopen_and_failed_departure() {
     let root = tempfile::tempdir().expect("temporary vault");
     let storage = clin::storage::Storage {

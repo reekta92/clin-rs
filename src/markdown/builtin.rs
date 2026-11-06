@@ -1205,7 +1205,7 @@ fn render_code_block(
         match pinstar::preview::render_mermaid(&cb.literal, columns) {
             Ok(preview) => {
                 let mut rows = vec![ratatui::text::Line::styled(
-                    "Mermaid flowchart",
+                    "Mermaid diagram",
                     ctx.theme.code_inline,
                 )];
                 rows.extend(preview.lines);
@@ -1955,7 +1955,7 @@ mod tests {
             for wrap in [false, true] {
                 let lines = render_test(source, columns, wrap, false);
                 let output = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-                assert_eq!(output.matches("Mermaid flowchart").count(), 2, "{output}");
+                assert_eq!(output.matches("Mermaid diagram").count(), 2, "{output}");
                 assert!(
                     output.contains("Start")
                         && output.contains("Finish")
@@ -2008,7 +2008,7 @@ mod tests {
                     .join("\n");
                 assert!(output.contains(literal.lines().last().unwrap()), "{output}");
                 assert!(
-                    !output.contains("Mermaid flowchart") && !output.contains("showing source"),
+                    !output.contains("Mermaid diagram") && !output.contains("showing source"),
                     "{output}"
                 );
                 assert!(
@@ -2033,12 +2033,34 @@ mod tests {
     }
 
     #[test]
+    fn supported_mermaid_diagram_kinds_keep_generic_titles_and_source_anchors() {
+        for literal in [
+            "sequenceDiagram\nA->>B: hello",
+            "erDiagram\nUSER ||--o{ NOTE : owns",
+            "stateDiagram-v2\n[*] --> Ready",
+        ] {
+            let source = format!("before\n```mermaid\n{literal}\n```\nafter");
+            let lines = render_test(&source, 100, true, false);
+            let output = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+            assert!(output.contains("Mermaid diagram"), "{output}");
+            assert!(!output.contains("showing source"), "{output}");
+            let document = RenderedDocument::new(lines);
+            for anchor in ["before", "after"] {
+                let line = source.lines().position(|line| line == anchor).unwrap();
+                let rendered = document.source_to_rendered_position(line, 0);
+                assert!(line_text(document.line(rendered).unwrap()).contains(anchor));
+            }
+        }
+    }
+
+    #[test]
     fn mermaid_errors_retain_fenced_source_and_explanation() {
-        for literal in ["flowchart TD\nA[broken", "sequenceDiagram\nA->>B: hello"] {
+        for literal in ["flowchart TD\nA[broken", "classDiagram\nA <|-- B"] {
             let source = format!("```mermaid\n{literal}\n```\nafter");
             let lines = render_test(&source, 100, true, false);
             let output = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-            assert!(output.contains("showing source"), "{output}");
+            let message = output.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(message.contains("showing source"), "{output}");
             assert!(output.contains(literal.lines().last().unwrap()), "{output}");
             let document = RenderedDocument::new(lines);
             let rendered = document.source_to_rendered_position(source.lines().count() - 1, 0);
