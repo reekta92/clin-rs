@@ -1249,8 +1249,7 @@ impl Storage {
         )
     ))]
     pub fn restore_trash_items(&self, items: Vec<trash::TrashItem>) -> Result<()> {
-        trash::os_limited::restore_all(items)
-            .map_err(|e| anyhow::anyhow!("failed to restore: {e}"))?;
+        trash::os_limited::restore_all(items).context("failed to restore")?;
         Ok(())
     }
 
@@ -1277,7 +1276,7 @@ impl Storage {
         )
     ))]
     pub fn purge_trash_items(&self, items: Vec<trash::TrashItem>) -> Result<()> {
-        trash::os_limited::purge_all(items).map_err(|e| anyhow::anyhow!("failed to purge: {e}"))?;
+        trash::os_limited::purge_all(items).context("failed to purge")?;
         Ok(())
     }
 
