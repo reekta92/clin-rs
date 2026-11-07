@@ -229,6 +229,17 @@ fn collect_changes(
     if tracked && baseline == desired {
         return;
     }
+    if let Some(toml::Value::Table(table)) = baseline
+        && desired.is_none()
+    {
+        // Omitted default sections remove known fields, preserving unknown source fields.
+        for (key, value) in table {
+            path.push(key.clone());
+            collect_changes(Some(value), None, tracked, path, changes);
+            path.pop();
+        }
+        return;
+    }
     if let Some(toml::Value::Table(table)) = desired
         && baseline.is_none_or(toml::Value::is_table)
     {
