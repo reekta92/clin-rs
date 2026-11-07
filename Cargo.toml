@@ -96,7 +96,7 @@ assets = [
 
 [dependencies]
 # Retain upstream finite-geometry validation until a registry release includes it.
-draw = { package = "draw-rs", version = "0.1.4", git = "https://github.com/reekta92/draw-rs", rev = "7f1b36158cf8a81f5015baa71d9a1deb098c8050" }
+draw = { package = "draw-rs", version = "0.1.4", git = "https://github.com/reekta92/draw-rs", rev = "d1462b179163334e2ce14c5575d32aa46d578cb7" }
 anyhow = "1.0"
 base64 = "0.23"
 arboard = "3.6.1"
@@ -118,7 +118,7 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 rand = "0.10"
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 graf = { package = "graf-rs", version = "1.1.2" }
-pinstar = { version = "1.1.5", git = "https://github.com/reekta92/pinstar", rev = "d9d43fdde798d8ec1087fef804466beed24e0192", default-features = false, features = ["images", "mermaid-preview"] }
+pinstar = { version = "1.1.5", git = "https://github.com/reekta92/pinstar", rev = "a678c3e7e0def60125588d4430c615cf3baad6c5", default-features = false, features = ["images", "mermaid-preview"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 # Keep existing imports while using YAML Organization's maintained backend.

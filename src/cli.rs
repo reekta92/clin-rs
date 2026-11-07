@@ -1,12 +1,16 @@
+#[cfg(test)]
+mod action_coverage;
 mod attachments;
 mod bases;
 mod batch;
 mod calendar;
+mod canvas;
 mod configuration;
 pub(crate) mod context;
 pub(crate) mod execute;
 pub use execute::entrypoint;
 mod discovery;
+mod draw;
 mod folders;
 mod goals;
 mod graph;
@@ -20,7 +24,11 @@ mod output;
 mod subnotes;
 mod tasks;
 mod templates;
+mod trash;
 mod vaults;
+mod visual;
+pub use canvas::CanvasCmd;
+pub use draw::{DrawCmd, DrawItemsCmd};
 pub use input::ContentInput;
 
 use std::path::PathBuf;
@@ -108,6 +116,21 @@ pub enum Command {
     Graph {
         #[command(subcommand)]
         action: GraphCmd,
+    },
+    /// Inspect and edit saved Canvas documents without starting the UI.
+    Canvas {
+        #[command(subcommand)]
+        action: CanvasCmd,
+    },
+    /// Inspect and edit saved drawing documents in world coordinates.
+    Draw {
+        #[command(subcommand)]
+        action: DrawCmd,
+    },
+    /// Inspect and recover public items in this vault's system trash.
+    Trash {
+        #[command(subcommand)]
+        action: TrashCmd,
     },
     /// Search saved note titles/paths, with optional body and metadata filters.
     Search(SearchArgs),
@@ -203,6 +226,26 @@ pub enum GraphCmd {
         output: PathBuf,
         #[arg(long)]
         overwrite: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TrashCmd {
+    List {
+        #[command(flatten)]
+        page: Pagination,
+    },
+    Restore {
+        id: String,
+        #[arg(long)]
+        if_match: String,
+    },
+    Purge {
+        id: String,
+        #[arg(long)]
+        if_match: String,
+        #[arg(long)]
+        yes: bool,
     },
 }
 

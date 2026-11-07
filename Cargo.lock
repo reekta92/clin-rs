@@ -1003,7 +1003,7 @@ dependencies = [
 [[package]]
 name = "draw-rs"
 version = "0.1.4"
-source = "git+https://github.com/reekta92/draw-rs?rev=7f1b36158cf8a81f5015baa71d9a1deb098c8050#7f1b36158cf8a81f5015baa71d9a1deb098c8050"
+source = "git+https://github.com/reekta92/draw-rs?rev=d1462b179163334e2ce14c5575d32aa46d578cb7#d1462b179163334e2ce14c5575d32aa46d578cb7"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -2962,7 +2962,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pinstar"
 version = "1.1.5"
-source = "git+https://github.com/reekta92/pinstar?rev=d9d43fdde798d8ec1087fef804466beed24e0192#d9d43fdde798d8ec1087fef804466beed24e0192"
+source = "git+https://github.com/reekta92/pinstar?rev=a678c3e7e0def60125588d4430c615cf3baad6c5#a678c3e7e0def60125588d4430c615cf3baad6c5"
 dependencies = [
  "anyhow",
  "crossterm",

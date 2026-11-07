@@ -24,6 +24,36 @@ pub fn entrypoint() -> std::process::ExitCode {
 }
 
 fn execute(cli: Cli) -> Result<()> {
+    // Clap does not catch every conflict involving an inherited global argument.
+    if cli.json
+        && matches!(
+            &cli.command,
+            Some(Command::Canvas {
+                action: super::CanvasCmd::Get { raw: true, .. }
+            }) | Some(Command::Draw {
+                action: super::DrawCmd::Get { raw: true, .. }
+            }) | Some(Command::Bases {
+                action: super::BasesCmd::Get { raw: true, .. }
+            }) | Some(Command::Notes {
+                action: super::NotesCmd::Get { raw: true, .. }
+            }) | Some(Command::Subnotes {
+                action: super::SubnotesCmd::Get { raw: true, .. }
+            }) | Some(Command::Templates {
+                action: super::TemplatesCmd::Get { raw: true, .. }
+                    | super::TemplatesCmd::Render { raw: true, .. }
+            }) | Some(Command::Calendar {
+                action: super::CalendarCmd::Events {
+                    action: super::CalendarEventsCmd::Get { raw: true, .. }
+                }
+            })
+        )
+    {
+        return Err(crate::operation::OperationError::new(
+            crate::operation::ErrorCode::InvalidInput,
+            "--raw conflicts with --json.",
+        )
+        .into());
+    }
     if cli.command.is_none() || matches!(cli.command, Some(Command::Tui { .. })) {
         if cli.json {
             return Err(crate::operation::OperationError::new(
@@ -95,6 +125,15 @@ fn execute(cli: Cli) -> Result<()> {
     if let Some(Command::Graph { action }) = cli.command {
         return super::graph::run(&context, action)?.write(cli.json);
     }
+    if let Some(Command::Canvas { action }) = cli.command {
+        return super::canvas::run(&context, action)?.write(cli.json);
+    }
+    if let Some(Command::Draw { action }) = cli.command {
+        return super::draw::run(&context, action)?.write(cli.json);
+    }
+    if let Some(Command::Trash { action }) = cli.command {
+        return super::trash::run(&context, action)?.write(cli.json);
+    }
     if let Some(Command::Vaults { action }) = cli.command {
         return super::vaults::run(&context, action)?.write(cli.json);
     }
@@ -151,6 +190,9 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("bases ")
                     || path.starts_with("calendar ")
                     || path.starts_with("graph ")
+                    || path.starts_with("canvas ")
+                    || path.starts_with("draw ")
+                    || path.starts_with("trash ")
                     || path.starts_with("config ")
                     || path.starts_with("keybinds ")
                     || path.starts_with("storage ")
@@ -158,7 +200,15 @@ fn capabilities() -> Result<super::output::Output> {
                     || path.starts_with("maintenance ")
                     || path.starts_with("vaults ")
                     || path.starts_with("templates ");
-                paths.push(serde_json::json!({"command": path, "json": json}));
+                let platform_supported = !path.starts_with("trash ")
+                    || cfg!(all(
+                        unix,
+                        not(target_os = "macos"),
+                        not(target_os = "ios"),
+                        not(target_os = "android")
+                    ));
+                paths.push(serde_json::json!({"command": path, "json": json,
+                    "platform_supported": platform_supported}));
             }
         }
     }
@@ -176,4 +226,36 @@ fn capabilities() -> Result<super::output::Output> {
         "live_control": false, "platform": std::env::consts::OS}),
         text,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn global_json_before_subcommands_cannot_hide_raw_conflicts() {
+        for arguments in [
+            vec!["notes", "get", "note.md"],
+            vec!["subnotes", "get", "note.md", "1"],
+            vec!["templates", "get", "note.toml"],
+            vec!["templates", "render", "note.toml"],
+            vec!["bases", "get", "inventory.base"],
+            vec!["calendar", "events", "get", "event"],
+            vec!["canvas", "get", "board.canvas"],
+            vec!["draw", "get", "art.draw"],
+        ] {
+            let mut args = vec!["clin", "--json"];
+            args.extend(arguments);
+            args.push("--raw");
+            let cli =
+                Cli::try_parse_from(args).expect("global flag conflict needs execution guard");
+            let error = execute(cli).expect_err("raw must not emit a JSON envelope");
+            assert_eq!(
+                crate::operation::error_code(&error),
+                crate::operation::ErrorCode::InvalidInput
+            );
+            assert_eq!(error.to_string(), "--raw conflicts with --json.");
+        }
+    }
 }

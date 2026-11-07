@@ -21,6 +21,96 @@ use crate::app::{App, HelpTab};
 use crate::keybinds::{CanvasAction, KeyMatcher, Keybinds, MatchOutcome};
 use crate::overlay::{OverlayResult, OverlayView};
 
+/// File nodes use Pinstar's canvas-parent-relative (or absolute) path semantics.
+/// Resolve them through the same public-vault boundary as saved documents.
+pub(crate) fn validate_canvas_references(
+    storage: &crate::storage::Storage,
+    target: &str,
+    data: &pinstar::data::CanvasData,
+) -> anyhow::Result<()> {
+    use crate::operation::{ErrorCode, OperationError};
+    use std::path::{Component, Path, PathBuf};
+    let root = storage.notes_dir.canonicalize()?;
+    let canvas = storage.document_path(target)?;
+    for node in &data.nodes {
+        let pinstar::data::CanvasNode::File(node) = node else {
+            continue;
+        };
+        anyhow::ensure!(
+            !node.file.is_empty() && !node.file.contains('\\'),
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                "Canvas file reference must use a public file path"
+            )
+        );
+        let file = Path::new(&node.file);
+        let joined = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            canvas.parent().expect("public document parent").join(file)
+        };
+        let relative = joined.strip_prefix(&root).map_err(|_| {
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                "Canvas file reference resolves outside the vault",
+            )
+        })?;
+        let mut normalized = PathBuf::new();
+        for component in relative.components() {
+            match component {
+                Component::ParentDir => {
+                    anyhow::ensure!(
+                        normalized.pop(),
+                        OperationError::new(
+                            ErrorCode::InvalidInput,
+                            "Canvas file reference resolves outside the vault"
+                        )
+                    );
+                }
+                Component::CurDir => {}
+                Component::Normal(name) => {
+                    normalized.push(name);
+                    // Check before processing `..`: a symlink changes its filesystem meaning.
+                    let id = normalized
+                        .to_str()
+                        .ok_or_else(|| {
+                            OperationError::new(
+                                ErrorCode::InvalidInput,
+                                "Canvas file reference must be UTF-8",
+                            )
+                        })?
+                        .replace('\\', "/");
+                    storage.move_path(&id)?;
+                }
+                _ => anyhow::bail!(OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "Invalid Canvas file reference"
+                )),
+            }
+        }
+        let id = normalized
+            .to_str()
+            .ok_or_else(|| {
+                OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "Canvas file reference must be UTF-8",
+                )
+            })?
+            .replace('\\', "/");
+        let resolved = storage.move_path(&id)?;
+        if resolved.exists() {
+            anyhow::ensure!(
+                resolved.is_file(),
+                OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "Canvas file reference must identify a regular file"
+                )
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Status strings owned by the canvas modes; cleared when the mode ends so
 /// temporary statuses from other sources survive.
 const MODE_MESSAGES: &[&str] = &[
@@ -99,6 +189,26 @@ pub struct PinstarPlugin {
 }
 
 impl PinstarPlugin {
+    fn pick_image_node(&mut self, app: &mut App, x: f64, y: f64) {
+        if let Ok(Some(source)) = crate::ui::pick_file("Image", "png;jpg;jpeg;gif;webp;bmp") {
+            let result = (|| -> anyhow::Result<std::path::PathBuf> {
+                let writer = app.storage.saved_data_writer()?;
+                let id = writer.import_attachment(
+                    std::path::Path::new(&source),
+                    &app.config.image.attachments_subdir,
+                )?;
+                app.storage.document_path(&id)
+            })();
+            match result {
+                Ok(path) => {
+                    self.state.add_image_node_with(path, x, y);
+                    self.state.sync_to_raw_editor();
+                }
+                Err(error) => app.set_temporary_status(&format!("Image import failed: {error:#}")),
+            }
+        }
+    }
+
     pub(crate) fn palette_input_available(&self) -> bool {
         let s = &self.state;
         s.context_menu.is_none()
@@ -164,6 +274,12 @@ impl PinstarPlugin {
             .ok_or_else(|| anyhow::anyhow!("invalid Canvas path"))?
             .replace('\\', "/");
         let expected_path = storage.document_path(&target)?;
+        if expected_path.extension().is_some_and(|ext| ext == "canvas") {
+            let snapshot = storage.load_document(&target)?;
+            let data: pinstar::data::CanvasData = serde_json::from_str(snapshot.source())?;
+            data.validate()?;
+            validate_canvas_references(storage, &target, &data)?;
+        }
         let mut state = PinstarState::load(&expected_path)?;
         let current_file = target.clone();
         let writer = storage.clone();
@@ -172,6 +288,10 @@ impl PinstarPlugin {
                 path == expected_path,
                 "Canvas path changed; reopen before saving"
             );
+            if path.extension().is_some_and(|ext| ext == "canvas") {
+                let data = serde_json::from_str(after)?;
+                validate_canvas_references(&writer, &target, &data)?;
+            }
             writer.replace_document(&target, before, after)
         });
         state.settings = Settings {
@@ -420,11 +540,7 @@ impl PinstarPlugin {
             Some(PinstarAction::Help) => OverlayResult::OpenHelp(HelpTab::Canvas),
             Some(PinstarAction::AddImageNode) => {
                 let (x, y) = (self.state.viewport_x, self.state.viewport_y);
-                if let Ok(Some(path)) = crate::ui::pick_file("Image", "png;jpg;jpeg;gif;webp;bmp") {
-                    self.state
-                        .add_image_node_with(std::path::PathBuf::from(path), x, y);
-                    self.state.sync_to_raw_editor();
-                }
+                self.pick_image_node(app, x, y);
                 OverlayResult::Continue
             }
             Some(PinstarAction::ToggleOrthogonal) => {
@@ -514,13 +630,7 @@ impl OverlayView for PinstarPlugin {
                 if self.state.trigger_image_picker {
                     self.state.trigger_image_picker = false;
                     let (x, y) = (self.state.context_menu_pos.0, self.state.context_menu_pos.1);
-                    if let Ok(Some(path)) =
-                        crate::ui::pick_file("Image", "png;jpg;jpeg;gif;webp;bmp")
-                    {
-                        self.state
-                            .add_image_node_with(std::path::PathBuf::from(path), x, y);
-                        self.state.sync_to_raw_editor();
-                    }
+                    self.pick_image_node(app, x, y);
                 }
                 sync_mode_status(app, &self.state);
                 Ok(OverlayResult::Continue)
@@ -598,11 +708,7 @@ impl PinstarPlugin {
             if self.state.trigger_image_picker {
                 self.state.trigger_image_picker = false;
                 let (x, y) = (self.state.context_menu_pos.0, self.state.context_menu_pos.1);
-                if let Ok(Some(path)) = crate::ui::pick_file("Image", "png;jpg;jpeg;gif;webp;bmp") {
-                    self.state
-                        .add_image_node_with(std::path::PathBuf::from(path), x, y);
-                    self.state.sync_to_raw_editor();
-                }
+                self.pick_image_node(app, x, y);
             }
             return OverlayResult::Continue;
         } else if close_menu {

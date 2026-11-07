@@ -1,6 +1,10 @@
 # Command-line automation
 
-The CLI rework is being delivered in stages. `clin capabilities --json` reports the implemented commands and whether each supports JSON. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, Calendar, and graph inspection have the contracts below. All implemented saved-data commands run without TUI bootstrap. Live TUI control and the interactive command shell are not implemented yet.
+`clin capabilities --json` reports the implemented commands, JSON support, and platform support. Saved notes, configuration, vaults, templates, imports, attachments, tasks, goals, Bases, Calendar, graph inspection, Canvas, drawings, and guarded trash operations run without TUI bootstrap. The interactive command shell and IPC/live TUI control are outside the scope of this rework.
+
+See [Canvas commands](CLI_CANVAS.md), [drawing commands](CLI_DRAW.md),
+[trash commands](CLI_TRASH.md), and the exhaustive [action coverage](CLI_ACTION_COVERAGE.md)
+for saved-data equivalents and explicit session-only exclusions.
 
 Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
 
@@ -529,4 +533,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Canvas/drawing domain automation, shell mode, and live session control are subsequent delivery stages; capabilities does not advertise commands before implementation.
+No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Canvas/drawing domain automation is the remaining command family under implementation; capabilities does not advertise commands before implementation. Interactive shell and IPC/live session control are excluded from this rework.

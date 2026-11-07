@@ -22,11 +22,16 @@ distrusted intermediate certificates), preserving the same compiler minimum.
 ## Mermaid YAML backend
 
 Clin uses registry Graf, Pinstar 1.1.5 pinned to Git revision
-`d9d43fdde798d8ec1087fef804466beed24e0192`, and Draw 0.1.4 pinned to
-`7f1b36158cf8a81f5015baa71d9a1deb098c8050`. The Pinstar pin supplies lossless
+`a678c3e7e0def60125588d4430c615cf3baad6c5`, and Draw 0.1.4 pinned to
+`d1462b179163334e2ce14c5575d32aa46d578cb7`. The Pinstar pin supplies lossless
 Canvas extension-field saves/history, host popup fixes, independent image codec
 selection, and native Mermaid diagram support. The Draw pin validates finite
-document dimensions and element geometry before serialization. `Cargo.lock`
+document dimensions and element geometry before serialization. Both libraries
+own transactional semantic edits, stable identities, native history, and failed-save
+draft retention. Draw rejects unknown fields and unsupported legacy images rather
+than dropping data. These APIs are published on each repository's
+`feat/cli-automation` branch; their registry releases remain a packaging prerequisite.
+`Cargo.lock`
 records immutable Git revisions and registry checksums.
 
 Cargo packaging replaces a Git dependency with its declared registry version.
