@@ -35,6 +35,7 @@ pub(crate) struct MdRenderOpts {
     pub wrap_indicator: bool,
     pub link_url_max: usize,
     pub is_todo_txt: bool,
+    pub image_preview_rows: usize,
 }
 
 impl Default for MdRenderOpts {
@@ -50,6 +51,7 @@ impl Default for MdRenderOpts {
             wrap_indicator: false,
             link_url_max: 80,
             is_todo_txt: false,
+            image_preview_rows: crate::config::ImageConfig::default().preview_rows as usize,
         }
     }
 }
@@ -72,6 +74,7 @@ impl MdRenderOpts {
             wrap_indicator: config.core.preview_wrap_indicator,
             link_url_max: config.core.link_url_max_length,
             is_todo_txt: id.is_some_and(|s| s.ends_with("todo.txt")),
+            image_preview_rows: config.image.preview_rows as usize,
         }
     }
 }
