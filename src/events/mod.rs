@@ -288,8 +288,12 @@ pub fn handle_bracketed_paste(
         popup.input.insert_str(&data);
         return true;
     }
-    // 4. Editor find popup
+    // 4. Editor find / link picker popups
     if let Some(ref mut popup) = app.editor.find_popup {
+        popup.input.insert_str(&data);
+        return true;
+    }
+    if let Some(ref mut popup) = app.editor.link_picker {
         popup.input.insert_str(&data);
         return true;
     }

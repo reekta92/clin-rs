@@ -127,6 +127,7 @@ impl App {
             }
             ViewMode::Edit => {
                 self.editor.find_popup.is_none()
+                    && self.editor.link_picker.is_none()
                     && self.editor.go_to_line_input.is_none()
                     && self.editor.preview_drag_last_pos.is_none()
             }

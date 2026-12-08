@@ -59,6 +59,7 @@ pub fn draw_quick_keybinds(frame: &mut Frame, app: &App) {
         || app.popups.active.is_some()
         || app.command_palette.is_some()
         || app.editor.find_popup.is_some()
+        || app.editor.link_picker.is_some()
         || app.help_search.popup.is_some()
         || app.vault_switcher.is_some()
         || (app.mode == ViewMode::Calendar

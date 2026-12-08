@@ -192,6 +192,7 @@ pub fn edit_action_meta(a: EditAction) -> HelpMeta {
         EditAction::InsertImageFromFile => meta("Editing", "Insert image from file"),
         EditAction::Find => meta("Editing", "Find in document"),
         EditAction::InsertDate => meta("Editing", "Insert date/time"),
+        EditAction::InsertLink => meta("Editing", "Insert wikilink to note"),
         EditAction::Save => meta("General", "Save"),
         EditAction::CycleAlignment => meta(
             "Editing",

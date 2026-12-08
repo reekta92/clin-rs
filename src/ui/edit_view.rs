@@ -464,6 +464,29 @@ pub fn draw_edit_view(frame: &mut Frame, app: &mut App, focus: EditFocus) {
             app.config.ui.icon_mode,
         );
     }
+    if let Some(popup) = &app.editor.link_picker {
+        let theme = &app.app_theme;
+        let max_visible = 10usize;
+        crate::ui::quick_search::draw_quick_search(
+            frame,
+            area,
+            popup,
+            theme,
+            max_visible,
+            |(_, title): &(String, String),
+             is_selected,
+             theme: &crate::app_theme::AppThemeColors| {
+                let style = if is_selected {
+                    theme.selected_style()
+                } else {
+                    Style::default().fg(theme.highlight_fg)
+                };
+                let prefix = if is_selected { "▸ " } else { "  " };
+                Line::from(Span::styled(format!("{prefix}{title}"), style))
+            },
+            app.config.ui.icon_mode,
+        );
+    }
     // --- Go-to-line popup ---
     if let Some(input) = &app.editor.go_to_line_input {
         let theme = &app.app_theme;

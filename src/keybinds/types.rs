@@ -153,6 +153,7 @@ pub enum EditAction {
     InsertImageFromFile,
     Find,
     InsertDate,
+    InsertLink,
     ToggleOutline,
     ToggleLinks,
     ToggleBases,
