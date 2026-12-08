@@ -1006,6 +1006,16 @@ impl App {
             return;
         }
 
+        let (initial_yaml, body_content) =
+            if crate::frontmatter::properties::PropertyDocument::parse(&content).is_ok()
+                && let Ok(frame) = crate::frontmatter::properties::PropertyFrame::parse(&content)
+                && frame.body.len() < content.len()
+            {
+                (Some(frame.yaml().to_owned()), frame.body.to_owned())
+            } else {
+                (None, content.clone())
+            };
+
         self.mode = ViewMode::Edit;
         self.editor.public_document = None;
         self.editor.template_edit_path = None;
@@ -1013,14 +1023,26 @@ impl App {
             new_id.clone(),
         ));
         self.editor.editing_id = Some(new_id);
-        self.editor.initial_word_count = crate::goals::count_words(&content);
+        self.editor.initial_word_count = crate::goals::count_words(&body_content);
         self.editor.title_editor = make_title_editor(
             &editor_title,
             self.app_theme.highlight_fg,
             self.app_theme.highlight_bg,
         );
-        self.editor.body = EditorDocument::from_text(&content);
+        self.editor.body = EditorDocument::from_text(&body_content);
+        self.editor.frontmatter = None;
+        if let Some(yaml) = initial_yaml
+            && !yaml.is_empty()
+            && self.editor.ensure_frontmatter().is_ok()
+            && let Some(state) = &mut self.editor.frontmatter
+        {
+            state.raw = ratatui_textarea::TextArea::from(yaml.replace("\r\n", "\n").split('\n'));
+        }
+        let (fm, _) = crate::frontmatter::parse(&content);
+        self.editor.text_align = fm.text_align.unwrap_or(self.config.editor.text_align);
         self.apply_editor_prefs();
+        self.rebuild_outline();
+        self.editor.links = self.compute_links();
 
         self.set_default_status();
     }
