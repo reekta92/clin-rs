@@ -3,6 +3,74 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// True when `hard_link` failed because the filesystem does not support hard links.
+fn is_hard_link_unsupported(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::Unsupported
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::CrossesDevices
+    )
+}
+
+/// Publish `source` to `target` without overwriting an existing file.
+/// Prefers `fs::hard_link`; falls back to exclusive creation (`create_new`) when
+/// the filesystem does not support hard links (e.g. Rclone Mount, FAT, SMB).
+fn publish_new_with(
+    source: &Path,
+    target: &Path,
+    mode: Option<u32>,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    match link(source, target) {
+        Ok(()) => Ok(()),
+        Err(error) if is_hard_link_unsupported(&error) => {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(mode.unwrap_or(0o666));
+            }
+            #[cfg(not(unix))]
+            let _ = mode;
+            let mut dest = options.open(target)?;
+            let copy_result = (|| -> Result<()> {
+                #[cfg(unix)]
+                if let Some(mode) = mode {
+                    use std::os::unix::fs::PermissionsExt;
+                    dest.set_permissions(fs::Permissions::from_mode(mode))
+                        .context("failed to set permissions on destination file")?;
+                }
+                let mut src = fs::File::open(source)?;
+                std::io::copy(&mut src, &mut dest)?;
+                dest.sync_all().context("failed to sync destination file")?;
+                Ok(())
+            })();
+            drop(dest);
+            if let Err(err) = copy_result {
+                let _ = fs::remove_file(target);
+                return Err(err);
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Publish `source` at `target` without overwriting an existing file, falling back
+/// to exclusive copy when hard links are unsupported by the filesystem.
+pub fn link_or_copy_new(source: &Path, target: &Path) -> Result<()> {
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::metadata(source)?.permissions().mode())
+    };
+    #[cfg(not(unix))]
+    let mode = None;
+    publish_new_with(source, target, mode, |src, dst| fs::hard_link(src, dst))
+}
+
 /// Core atomic write: write data to a temp file in the same directory,
 /// sync it (unix only), optionally set permissions (unix only), then
 /// atomically rename over `path`.
@@ -60,10 +128,11 @@ fn atomic_publish(
     drop(file);
 
     if replace {
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path).map_err(anyhow::Error::from)
     } else {
-        // A hard link publishes complete bytes without overwriting a competing file.
-        fs::hard_link(&tmp, path)
+        // Prefer hard link for atomic non-replacing publish; fall back to create_new on
+        // filesystems without hard-link support (e.g. Rclone Mount).
+        publish_new_with(&tmp, path, mode, |src, dst| fs::hard_link(src, dst))
     }
     .with_context(|| format!("failed to publish {}", path.display()))?;
     #[cfg(unix)]
@@ -392,6 +461,45 @@ mod tests {
         assert!(atomic_create(&path, b"replacement").is_err());
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn publish_new_falls_back_when_hard_link_unsupported_and_preserves_collision_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join(".src.tmp");
+        let dst = dir.path().join("note.md");
+        fs::write(&src, b"hello vault").unwrap();
+
+        let err_eperm = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let err_unsup = || std::io::Error::from(std::io::ErrorKind::Unsupported);
+
+        #[cfg(unix)]
+        let mode = Some(0o600);
+        #[cfg(not(unix))]
+        let mode = None;
+
+        publish_new_with(&src, &dst, mode, |_, _| Err(err_eperm())).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"hello vault");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // Must never overwrite an existing destination even in fallback mode.
+        fs::write(&src, b"overwrite attempt").unwrap();
+        let collision = publish_new_with(&src, &dst, mode, |_, _| Err(err_unsup()));
+        assert!(collision.is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"hello vault");
+
+        // Cleans up destination if reading source fails during fallback copy.
+        let missing = dir.path().join("missing.tmp");
+        let dst2 = dir.path().join("note2.md");
+        assert!(publish_new_with(&missing, &dst2, None, |_, _| Err(err_eperm())).is_err());
+        assert!(!dst2.exists());
     }
 
     #[test]
