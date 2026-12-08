@@ -144,6 +144,7 @@ fn background_images_visible(app: &App) -> bool {
         && !app.messages.is_active()
         && (app.mode != ViewMode::Edit
             || (app.editor.find_popup.is_none()
+                && app.editor.link_picker.is_none()
                 && app.editor.go_to_line_input.is_none()
                 && !app.editor.link_preview
                 && !app.status.starts_with("Save failed")

@@ -103,6 +103,7 @@ const DEFAULT_EDIT: &[(EditAction, &[&str])] = &[
     (EditAction::Find, &["Ctrl+f"]),
     (EditAction::GoToLine, &["Ctrl+g"]),
     (EditAction::InsertDate, &["Ctrl+;"]),
+    (EditAction::InsertLink, &["Ctrl+k", "Ctrl+g Ctrl+l"]),
     (EditAction::ToggleOutline, &["Ctrl+o"]),
     (EditAction::ToggleLinks, &["Ctrl+b"]),
     (EditAction::ToggleBases, &["Ctrl+g Ctrl+b"]),

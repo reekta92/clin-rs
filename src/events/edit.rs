@@ -17,10 +17,127 @@ fn leave_editor(app: &mut App, focus: &mut EditFocus) {
         return;
     }
     app.editor.find_popup = None;
+    app.editor.link_picker = None;
     let prev_id = app.editor.editing_id.clone();
     let new_id = app.editor.editing_id.clone();
     app.back_to_list(prev_id.as_deref(), new_id.as_deref());
     *focus = EditFocus::Body;
+}
+
+/// Collect notes matching `query` (fuzzy on title/id; all visible notes when empty).
+fn collect_link_picker_results(app: &App, query: &str) -> Vec<(String, String)> {
+    use fuzzy_matcher::FuzzyMatcher;
+    let query = query.trim();
+    let current_id = app.editor.editing_id.as_deref();
+    if query.is_empty() {
+        return app
+            .visible_notes()
+            .filter(|(_, n)| Some(n.id.as_str()) != current_id)
+            .map(|(_, n)| (n.id.clone(), n.title.clone()))
+            .collect();
+    }
+    let matcher = fuzzy_matcher::skim::SkimMatcherV2::default();
+    let mut scored: Vec<(i64, String, String)> = app
+        .visible_notes()
+        .filter(|(_, n)| Some(n.id.as_str()) != current_id)
+        .filter_map(|(_, n)| {
+            let score = matcher
+                .fuzzy_match(&n.title, query)
+                .into_iter()
+                .chain(matcher.fuzzy_match(&n.id, query))
+                .max()?;
+            Some((score, n.id.clone(), n.title.clone()))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+    scored
+        .into_iter()
+        .map(|(_, id, title)| (id, title))
+        .collect()
+}
+
+/// Auto-close Markdown/bracket pairs, skip over already-present closing delimiters,
+/// and delete empty pairs on Backspace. Returns `true` when the key was handled.
+fn handle_auto_close_pair(
+    body: &mut crate::editor_document::EditorDocument,
+    key: KeyEvent,
+) -> bool {
+    if body.selection_range().is_some() {
+        return false;
+    }
+    let pos = body.cursor();
+    let line = body.lines().get(pos.row).map(String::as_str).unwrap_or("");
+    let prev_char = pos.col.checked_sub(1).and_then(|idx| line.chars().nth(idx));
+    let next_char = line.chars().nth(pos.col);
+
+    if key.code == KeyCode::Backspace && key.modifiers == KeyModifiers::NONE {
+        let is_empty_pair = matches!(
+            (prev_char, next_char),
+            (Some('['), Some(']'))
+                | (Some('('), Some(')'))
+                | (Some('{'), Some('}'))
+                | (Some('"'), Some('"'))
+                | (Some('\''), Some('\''))
+                | (Some('`'), Some('`'))
+        );
+        if is_empty_pair {
+            body.input(Input::from(KeyEvent::new(
+                KeyCode::Delete,
+                KeyModifiers::NONE,
+            )));
+            body.input(Input::from(KeyEvent::new(
+                KeyCode::Backspace,
+                KeyModifiers::NONE,
+            )));
+            return true;
+        }
+        return false;
+    }
+
+    if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+        return false;
+    }
+    let KeyCode::Char(c) = key.code else {
+        return false;
+    };
+
+    // Skip over an existing closing delimiter instead of duplicating it.
+    if matches!(c, ']' | ')' | '}' | '"' | '\'' | '`') && next_char == Some(c) {
+        body.move_cursor(ratatui_textarea::CursorMove::Forward);
+        return true;
+    }
+
+    // Typing the second '*' of "**" auto-inserts the closing "**".
+    if c == '*' && prev_char == Some('*') && next_char != Some('*') {
+        body.insert_str("***");
+        body.move_cursor(ratatui_textarea::CursorMove::Back);
+        body.move_cursor(ratatui_textarea::CursorMove::Back);
+        return true;
+    }
+
+    // Don't auto-pair apostrophes inside words (e.g. "don't").
+    if c == '\'' && prev_char.is_some_and(char::is_alphanumeric) {
+        return false;
+    }
+
+    let closing = match c {
+        '[' => Some(']'),
+        '(' => Some(')'),
+        '{' => Some('}'),
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        '`' => Some('`'),
+        _ => None,
+    };
+    let Some(close) = closing else {
+        return false;
+    };
+    let mut pair = String::with_capacity(2);
+    pair.push(c);
+    pair.push(close);
+    body.insert_str(&pair);
+    body.move_cursor(ratatui_textarea::CursorMove::Back);
+    true
 }
 
 /// Collect all lines containing the query (case-insensitive), returning (line_index, line_text) pairs.
@@ -141,6 +258,38 @@ pub fn handle_edit_keys(app: &mut App, key: KeyEvent, focus: &mut EditFocus) -> 
         return false;
     }
 
+    if let Some(popup) = &mut app.editor.link_picker {
+        app.seq_matcher.clear();
+        match crate::ui::quick_search::handle_quick_search_keys(popup, key, &app.keybinds, 10) {
+            crate::ui::quick_search::QuickSearchAction::Submit => {
+                if let Some((_, title)) = popup.results.get(popup.selected).cloned() {
+                    let link = format!("[[{title}]]");
+                    app.editor.body.insert_str(&link);
+                    app.request_editor_preview_update();
+                    app.editor.links = app.compute_links();
+                }
+                app.editor.link_picker = None;
+            }
+            crate::ui::quick_search::QuickSearchAction::Cancel => {
+                app.editor.link_picker = None;
+            }
+            crate::ui::quick_search::QuickSearchAction::Edited => {
+                let query = popup.query();
+                let results = collect_link_picker_results(app, &query);
+                if let Some(popup) = &mut app.editor.link_picker {
+                    popup.results = results;
+                    if popup.selected >= popup.results.len() {
+                        popup.selected = popup.results.len().saturating_sub(1);
+                    }
+                    popup.scroll_to_selected(10);
+                    popup.info = Some(format!("{} notes", popup.results.len()));
+                }
+            }
+            crate::ui::quick_search::QuickSearchAction::Navigated => {}
+        }
+        return false;
+    }
+
     if let Some(popup) = &mut app.editor.find_popup {
         app.seq_matcher.clear();
         match crate::ui::quick_search::handle_quick_search_keys(popup, key, &app.keybinds, 10) {
@@ -160,9 +309,11 @@ pub fn handle_edit_keys(app: &mut App, key: KeyEvent, focus: &mut EditFocus) -> 
                         ));
                 }
                 app.editor.find_popup = None;
+                app.editor.link_picker = None;
             }
             crate::ui::quick_search::QuickSearchAction::Cancel => {
                 app.editor.find_popup = None;
+                app.editor.link_picker = None;
             }
             crate::ui::quick_search::QuickSearchAction::Edited => {
                 let query_lower = popup.query().to_lowercase();
@@ -394,6 +545,15 @@ pub fn handle_edit_keys(app: &mut App, key: KeyEvent, focus: &mut EditFocus) -> 
                 app.request_editor_preview_update();
                 return false;
             }
+            EditAction::InsertLink if *focus != EditFocus::Body => return false,
+            EditAction::InsertLink => {
+                let mut popup =
+                    crate::ui::quick_search::QuickSearch::new("Insert Link", &app.app_theme);
+                popup.results = collect_link_picker_results(app, "");
+                popup.info = Some(format!("{} notes", popup.results.len()));
+                app.editor.link_picker = Some(popup);
+                return false;
+            }
             EditAction::ToggleZenMode => {
                 app.toggle_zen_mode();
                 return false;
@@ -517,6 +677,14 @@ pub fn handle_edit_keys(app: &mut App, key: KeyEvent, focus: &mut EditFocus) -> 
                 }
                 return false;
             }
+            if app.config.editor.auto_close_pairs
+                && handle_auto_close_pair(&mut app.editor.body, key)
+            {
+                if app.editor.body.revision() != revision {
+                    app.request_editor_preview_update();
+                }
+                return false;
+            }
             if app.editor.body.input(Input::from(key)).content_changed {
                 app.request_editor_preview_update();
             }
@@ -533,6 +701,44 @@ pub(crate) fn handle_edit_mouse(
     focus: &mut EditFocus,
     mouse_selection: &mut MouseTextSelection,
 ) {
+    if let Some(popup) = &mut app.editor.link_picker {
+        if let Some(action) = crate::ui::quick_search::handle_quick_search_mouse(
+            popup,
+            mouse_event,
+            terminal_area,
+            10,
+            app.config.ui.icon_mode,
+        ) {
+            match action {
+                crate::ui::quick_search::QuickSearchAction::Submit => {
+                    if let Some((_, title)) = popup.results.get(popup.selected).cloned() {
+                        app.editor.body.insert_str(format!("[[{title}]]"));
+                        app.request_editor_preview_update();
+                        app.editor.links = app.compute_links();
+                    }
+                    app.editor.link_picker = None;
+                }
+                crate::ui::quick_search::QuickSearchAction::Cancel => {
+                    app.editor.link_picker = None;
+                }
+                crate::ui::quick_search::QuickSearchAction::Edited => {
+                    let query = popup.query();
+                    let results = collect_link_picker_results(app, &query);
+                    if let Some(popup) = &mut app.editor.link_picker {
+                        popup.results = results;
+                        if popup.selected >= popup.results.len() {
+                            popup.selected = popup.results.len().saturating_sub(1);
+                        }
+                        popup.scroll_to_selected(10);
+                        popup.info = Some(format!("{} notes", popup.results.len()));
+                    }
+                }
+                crate::ui::quick_search::QuickSearchAction::Navigated => {}
+            }
+        }
+        return;
+    }
+
     if let Some(popup) = &mut app.editor.find_popup {
         if let Some(action) = crate::ui::quick_search::handle_quick_search_mouse(
             popup,
@@ -558,9 +764,11 @@ pub(crate) fn handle_edit_mouse(
                             ));
                     }
                     app.editor.find_popup = None;
+                    app.editor.link_picker = None;
                 }
                 crate::ui::quick_search::QuickSearchAction::Cancel => {
                     app.editor.find_popup = None;
+                    app.editor.link_picker = None;
                 }
                 crate::ui::quick_search::QuickSearchAction::Edited => {
                     let query_lower = popup.query().to_lowercase();
@@ -893,5 +1101,100 @@ pub(crate) fn handle_edit_mouse(
             app.scroll_editor(-3, 0);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor_document::EditorDocument;
+
+    fn type_char(body: &mut EditorDocument, c: char) {
+        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        if !handle_auto_close_pair(body, key) {
+            body.input(Input::from(key));
+        }
+    }
+
+    #[test]
+    fn auto_close_pairs_brackets_wikilinks_bold_quotes_and_backspace() {
+        let mut body = EditorDocument::from_text("");
+        // [[ -> [[|]]
+        type_char(&mut body, '[');
+        assert_eq!(&*body.snapshot(), "[]");
+        assert_eq!(body.cursor().col, 1);
+        type_char(&mut body, '[');
+        assert_eq!(&*body.snapshot(), "[[]]");
+        assert_eq!(body.cursor().col, 2);
+        // Skip over closing ]]
+        type_char(&mut body, ']');
+        type_char(&mut body, ']');
+        assert_eq!(&*body.snapshot(), "[[]]");
+        assert_eq!(body.cursor().col, 4);
+
+        // ** -> **|**
+        let mut bold = EditorDocument::from_text("");
+        type_char(&mut bold, '*');
+        assert_eq!(&*bold.snapshot(), "*");
+        type_char(&mut bold, '*');
+        assert_eq!(&*bold.snapshot(), "****");
+        assert_eq!(bold.cursor().col, 2);
+
+        // Contraction apostrophe does not auto-close
+        let mut word = EditorDocument::from_text("don");
+        word.move_cursor(ratatui_textarea::CursorMove::End);
+        type_char(&mut word, '\'');
+        type_char(&mut word, 't');
+        assert_eq!(&*word.snapshot(), "don't");
+
+        // Backspace inside empty () deletes both chars
+        let mut parens = EditorDocument::from_text("");
+        type_char(&mut parens, '(');
+        assert_eq!(&*parens.snapshot(), "()");
+        assert!(handle_auto_close_pair(
+            &mut parens,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)
+        ));
+        assert_eq!(&*parens.snapshot(), "");
+    }
+
+    #[test]
+    fn link_picker_filters_notes_and_inserts_wikilink() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::storage::Storage {
+            data_dir: dir.path().to_path_buf(),
+            config_dir: dir.path().to_path_buf(),
+            notes_dir: dir.path().to_path_buf(),
+            templates_dir: dir.path().to_path_buf(),
+            skip_dir_patterns: Vec::new(),
+            frontmatter_policy: crate::frontmatter::WritePolicy::default(),
+        };
+        std::fs::write(dir.path().join("alpha.md"), "---\ntitle: Alpha Note\n---\n").unwrap();
+        std::fs::write(dir.path().join("beta.md"), "---\ntitle: Beta Guide\n---\n").unwrap();
+        let mut app = App::new(storage).unwrap();
+        app.editor.editing_id = Some("alpha.md".into());
+        app.editor.body = EditorDocument::from_text("See ");
+        app.editor
+            .body
+            .move_cursor(ratatui_textarea::CursorMove::End);
+        let mut focus = EditFocus::Body;
+
+        // Open link picker via Ctrl+k
+        handle_edit_keys(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
+            &mut focus,
+        );
+        assert!(app.editor.link_picker.is_some());
+        assert_eq!(app.editor.link_picker.as_ref().unwrap().results.len(), 1);
+
+        // Confirm selection with Enter
+        handle_edit_keys(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut focus,
+        );
+        assert!(app.editor.link_picker.is_none());
+        assert_eq!(&*app.editor.body.snapshot(), "See [[Beta Guide]]");
     }
 }
