@@ -523,6 +523,16 @@ pub fn handle_edit_keys(app: &mut App, key: KeyEvent, focus: &mut EditFocus) -> 
                 };
                 return false;
             }
+            EditAction::NextHeading if *focus != EditFocus::Body => return false,
+            EditAction::NextHeading => {
+                app.jump_heading(true);
+                return false;
+            }
+            EditAction::PrevHeading if *focus != EditFocus::Body => return false,
+            EditAction::PrevHeading => {
+                app.jump_heading(false);
+                return false;
+            }
             EditAction::InsertDate => {
                 let Ok(s) = crate::ui::format_configured_date(
                     &jiff::Zoned::now(),
