@@ -2,6 +2,29 @@
 
 All notable changes to clin are documented in this file.
 
+## [0.14.3] - 2026-12-08
+
+### Added
+
+- Add heading jump shortcuts and resolve Ctrl+g go-to-line conflict (#312)
+- Add searchable wikilink picker and auto-closing pairs (#313)
+
+### Fixed
+
+- Avoid duplicate frontmatter and support [frontmatter] section (#311)
+- Fall back to create_new when hard links are unsupported (#309)
+- Reserve preview rows for local images so overlays do not hide text (#310)
+
+### Miscellaneous
+
+- Update serde_json and pin-project-lite for advisories (#314)
+
+### Build
+
+- Bump clap from 4.6.8 to 4.6.10 (#300)
+- Bump cachix/install-nix-action from 31.11.5 to 32.1.0 (#296)
+- Bump toml_edit (#301)
+- Bump lru from 0.19.0 to 0.19.2 (#298)
 ## [0.14.2] - 2026-11-23
 
 ### Added
@@ -40,6 +63,10 @@ All notable changes to clin are documented in this file.
 - Bump uuid from 1.29.0 to 1.29.2 (#278)
 - Bump yaml-edit from 0.3.2 to 0.3.6 (#264)
 - Bump toml from 1.1.8+spec-1.1.0 to 1.2.0+spec-1.1.0 (#265)
+
+### Release
+
+- V0.14.2
 ## [0.14.1] - 2026-11-06
 
 ### Fixed
