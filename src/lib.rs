@@ -276,7 +276,21 @@ fn run_notes(action: NotesCmd) -> Result<()> {
                 .or_else(|| rendered.as_ref().and_then(|r| r.title.clone()))
                 .unwrap_or_else(|| "New Note".to_string());
             let has_body = body.is_some();
-            let content = body.unwrap_or_else(|| rendered.map(|r| r.content).unwrap_or_default());
+            let content = match (body, rendered) {
+                (Some(body), Some(rendered)) => {
+                    if let Ok(frame) =
+                        crate::frontmatter::properties::PropertyFrame::parse(&rendered.content)
+                        && !frame.yaml().is_empty()
+                    {
+                        frame.with_yaml_and_body(frame.yaml(), &body)
+                    } else {
+                        body
+                    }
+                }
+                (Some(body), None) => body,
+                (None, Some(rendered)) => rendered.content,
+                (None, None) => String::new(),
+            };
             let tags = Vec::new();
             let stem = Uuid::new_v4().simple().to_string();
             let id = if folder.is_empty() {
