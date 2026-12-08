@@ -21,6 +21,7 @@ pub(crate) struct RenderLine {
 pub(crate) struct RenderedDocument {
     pub(crate) lines: Vec<RenderLine>,
     pub(crate) base_slots: Vec<crate::bases::embedding::Slot>,
+    image_slot_rows: usize,
     content_empty: bool,
     last_non_blank_line: Option<usize>,
     estimated_bytes: usize,
@@ -53,6 +54,7 @@ impl RenderedDocument {
         Self {
             lines,
             base_slots: Vec::new(),
+            image_slot_rows: 1,
             content_empty,
             last_non_blank_line,
             estimated_bytes,
@@ -78,6 +80,22 @@ impl RenderedDocument {
             })
             .sum::<usize>();
         self.base_slots = slots;
+        self
+    }
+
+    pub(crate) fn with_image_slot_rows(mut self, rows: usize) -> Self {
+        self.image_slot_rows = rows.max(1);
+        if self.image_slot_rows > 1 {
+            let max_idx = self.lines.len().saturating_sub(1);
+            let extra = self.image_slot_rows - 1;
+            self.last_non_blank_line =
+                self.last_non_blank_line
+                    .into_iter()
+                    .chain(self.lines.iter().enumerate().filter_map(|(i, l)| {
+                        l.image_url.as_ref().map(|_| (i + extra).min(max_idx))
+                    }))
+                    .max();
+        }
         self
     }
 
@@ -107,7 +125,9 @@ impl RenderedDocument {
             slot.rows = start..lines.len();
         }
         lines.extend_from_slice(&self.lines[end..]);
-        *self = Self::new(lines).with_base_slots(slots);
+        *self = Self::new(lines)
+            .with_base_slots(slots)
+            .with_image_slot_rows(self.image_slot_rows);
     }
 
     pub(crate) fn lines_mut(&mut self) -> &mut Vec<RenderLine> {
