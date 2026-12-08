@@ -1488,7 +1488,7 @@ impl Storage {
                     after.as_bytes(),
                 )?;
             } else {
-                fs::hard_link(&source, &target)
+                crate::fsutil::link_or_copy_new(&source, &target)
                     .context("failed to publish filename without overwriting")?;
             }
             #[cfg(unix)]
