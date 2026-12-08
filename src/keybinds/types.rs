@@ -158,6 +158,8 @@ pub enum EditAction {
     ToggleBases,
     PreviewLink,
     GoToLine,
+    NextHeading,
+    PrevHeading,
     Save,
     CycleAlignment,
 }
