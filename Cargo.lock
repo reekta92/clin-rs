@@ -560,7 +560,7 @@ dependencies = [
  "quick-xml",
  "rand 0.10.4",
  "ratatui",
- "ratatui-image",
+ "ratatui-image 12.0.0",
  "ratatui-textarea",
  "rayon",
  "regex",
@@ -2978,7 +2978,7 @@ dependencies = [
  "lru 0.19.2",
  "merman-core-clin",
  "ratatui",
- "ratatui-image",
+ "ratatui-image 11.1.0",
  "ratatui-textarea",
  "regex",
  "serde",
@@ -3403,6 +3403,24 @@ name = "ratatui-image"
 version = "11.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9593d10c61ec2007f429d1fafc4f4a19fecdbae4d06b531a2d505227fb82f5ea"
+dependencies = [
+ "base64-simd",
+ "flate2",
+ "icy_sixel",
+ "image",
+ "rand 0.8.8",
+ "ratatui",
+ "rustix 0.38.44",
+ "self_cell",
+ "thiserror 1.0.69",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "ratatui-image"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0be0d5b279af3c6d1b269feeaa9a8faddb36a85944c6881b0b509a103e6953d7"
 dependencies = [
  "base64-simd",
  "flate2",
