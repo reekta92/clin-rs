@@ -1097,6 +1097,80 @@ fn editor_scrollbar_uses_each_splitter_and_keeps_mouse_scrolling() {
     assert!(app.editor.last_scroll.is_none());
 }
 
+/// Foreground of the first cell of `marker` on every row that shows it.
+fn marker_colors(buffer: &ratatui::buffer::Buffer, marker: &str) -> Vec<Option<Color>> {
+    let area = buffer.area;
+    (area.y..area.bottom())
+        .filter_map(|y| {
+            let row: String = (area.x..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            let column = row.find(marker)?;
+            Some(buffer[(area.x + column as u16, y)].fg)
+        })
+        .map(|fg| (fg != Color::Reset).then_some(fg))
+        .collect()
+}
+
+#[test]
+fn editor_page_keys_keep_markdown_highlight_on_the_scrolled_text() {
+    let _guard = ConfigTestGuard::lock();
+    let (_temp, mut app) = fixture();
+    app.mode = ViewMode::Edit;
+    app.config.editor.edit_mode_highlight = true;
+    app.editor.editor_preview_enabled = false;
+    app.editor.sidebar = EditSidebar::None;
+    let source = (0..150)
+        .map(|i| {
+            if i % 6 == 2 {
+                format!("## Heading {i}")
+            } else {
+                format!("plain {i}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.editor.body = crate::editor_document::EditorDocument::from_source(&source);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut focus = EditFocus::Body;
+    for code in [
+        None,
+        Some(KeyCode::PageDown),
+        Some(KeyCode::PageDown),
+        Some(KeyCode::PageUp),
+    ] {
+        if let Some(code) = code {
+            crate::events::handle_edit_keys(
+                &mut app,
+                KeyEvent::new(code, KeyModifiers::NONE),
+                &mut focus,
+            );
+        }
+        terminal
+            .draw(|frame| crate::ui::draw_ui(frame, &mut app, EditFocus::Body))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let headings = marker_colors(buffer, "## Heading");
+        let plain = marker_colors(buffer, "plain ");
+        assert!(!headings.is_empty() && !plain.is_empty(), "after {code:?}");
+        let heading = headings[0];
+        assert!(heading.is_some(), "after {code:?}");
+        assert!(
+            headings.iter().all(|fg| *fg == heading),
+            "after {code:?}: {headings:?}"
+        );
+        assert!(
+            plain.iter().all(|fg| *fg != heading),
+            "after {code:?}: {plain:?}"
+        );
+        assert_eq!(
+            app.editor.body_viewport_row,
+            app.editor.body.textarea().scroll_offset().0,
+            "after {code:?}"
+        );
+    }
+}
+
 #[test]
 fn smart_folder_chevrons_only_render_in_tree_layout() {
     let _guard = ConfigTestGuard::lock();
