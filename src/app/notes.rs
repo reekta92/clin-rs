@@ -597,6 +597,15 @@ impl App {
         }
     }
 
+    /// Switches to the editor. A preview expanded in another view would hide it, so
+    /// that is restored; a note opened from the editor keeps its expanded preview.
+    pub(crate) fn enter_editor(&mut self) {
+        if self.mode != ViewMode::Edit {
+            self.preview_fullscreen = false;
+        }
+        self.mode = ViewMode::Edit;
+    }
+
     pub(crate) fn open_loaded_note(
         &mut self,
         note_id: &str,
@@ -636,7 +645,7 @@ impl App {
         // can be decoded and rendered in the preview pane.
         self.editor.image_picker = self.image_picker.clone();
         self.editor.image_decode_tx = self.image_decode_tx.clone();
-        self.mode = ViewMode::Edit;
+        self.enter_editor();
 
         if self.editor.editor_preview_enabled {
             self.update_editor_markdown_preview();
@@ -895,7 +904,7 @@ impl App {
             return;
         }
 
-        self.mode = ViewMode::Edit;
+        self.enter_editor();
 
         self.editor.public_document = None;
         self.editor.template_edit_path = None;
@@ -1016,7 +1025,7 @@ impl App {
                 (None, content.clone())
             };
 
-        self.mode = ViewMode::Edit;
+        self.enter_editor();
         self.editor.public_document = None;
         self.editor.template_edit_path = None;
         self.editor.note_baseline = Some(crate::storage::documents::DocumentSnapshot::new(
@@ -1607,7 +1616,7 @@ impl App {
             return;
         }
 
-        self.mode = ViewMode::Edit;
+        self.enter_editor();
         self.editor.public_document = None;
         self.editor.template_edit_path = None;
         self.editor.note_baseline = Some(crate::storage::documents::DocumentSnapshot::new(

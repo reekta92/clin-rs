@@ -4251,3 +4251,24 @@ fn popup_followup_f4_matches_find_overlay_design() {
         }
     }
 }
+
+#[test]
+fn opening_a_note_from_an_expanded_list_preview_shows_the_editor() {
+    let mut f = Fixture::new();
+    drive(
+        &mut f.app,
+        Event::Key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)),
+    );
+    assert!(f.app.preview_fullscreen);
+
+    drive(&mut f.app, key(KeyCode::Enter));
+    assert_eq!(f.app.mode, ViewMode::Edit);
+    assert!(!f.app.preview_fullscreen);
+
+    drive(&mut f.app, key(KeyCode::F(11)));
+    f.app.load_and_open_note("editing.md", None);
+    assert!(
+        f.app.preview_fullscreen,
+        "a note opened while reading stays in the expanded preview"
+    );
+}
