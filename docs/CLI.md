@@ -526,6 +526,8 @@ External editing is explicit. The editor command comes from `editor.external_com
 | `notes quick CONTENT TITLE` | `notes create --title TITLE --body CONTENT` |
 | `notes cat TITLE` | `notes get --title TITLE --raw` |
 | `notes open TITLE` | `tui --open PATH` |
+| `notes search QUERY` | `search QUERY --match fuzzy` for titles and paths, or `search --body QUERY` for body text |
+| `storage migrate` | `maintenance migrate --from SOURCE --yes` |
 | `config show` | `config path` |
 | `config reset` | `config reset --yes` |
 | `keybinds show` | `keybinds get --json` and read `data.path` |
@@ -533,4 +535,4 @@ External editing is explicit. The editor command comes from `editor.external_com
 | Automatic piped stdin | Explicit `--stdin` or `--input FILE` |
 | `--no-tui` during creation | Remove the flag; creation always exits |
 
-No compatibility aliases retain the old implicit-TUI or implicit-stdin behavior. Canvas/drawing domain automation is the remaining command family under implementation; capabilities does not advertise commands before implementation. Interactive shell and IPC/live session control are excluded from this rework.
+There are no aliases for the old implicit-TUI or implicit-stdin behavior. Use `clin capabilities --json` to check command availability, including [Canvas](CLI_CANVAS.md), [Draw](CLI_DRAW.md), and [platform-specific trash management](CLI_TRASH.md). Saved-data commands run once and exit; they do not control a running TUI.
