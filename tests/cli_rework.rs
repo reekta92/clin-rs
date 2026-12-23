@@ -36,6 +36,7 @@ impl Vault {
             .arg(&self.config)
             .arg("--vault")
             .arg(&self.root)
+            .env("HOME", self.directory.path())
             .env("XDG_CONFIG_HOME", self.directory.path().join("config"))
             .env("XDG_DATA_HOME", self.directory.path().join("data"))
             .env("XDG_CACHE_HOME", self.directory.path().join("cache"))
@@ -4758,6 +4759,8 @@ fn legacy_migration_is_explicit_and_preserves_unmapped_root_files() {
     assert!(!nested.exists());
 }
 
+// Windows Known Folders ignore HOME and XDG. Never modify real user state or caches.
+#[cfg(unix)]
 #[test]
 fn storage_selection_does_not_initialize_or_move_data_and_matching_migration_clears_only_its_record()
  {
@@ -4772,6 +4775,10 @@ fn storage_selection_does_not_initialize_or_move_data_and_matching_migration_cle
         &serde_json::to_string(original).unwrap(),
     ]);
     fs::write(vault.root.join("a.md"), "retained source").unwrap();
+    let inspection = vault.json(&["maintenance", "inspect"]);
+    assert!(
+        Path::new(inspection["state_path"].as_str().unwrap()).starts_with(vault.directory.path())
+    );
     let selected = vault.json(&["storage", "set", destination.to_str().unwrap()]);
     assert_eq!(selected["changed"], true);
     assert!(!destination.exists());
@@ -4809,11 +4816,13 @@ fn storage_selection_does_not_initialize_or_move_data_and_matching_migration_cle
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn corrupt_local_state_is_retained_and_published_storage_selection_is_reported_as_partial() {
     let vault = Vault::new();
     let inspection = vault.json(&["maintenance", "inspect"]);
     let path = PathBuf::from(inspection["state_path"].as_str().unwrap());
+    assert!(path.starts_with(vault.directory.path()));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "invalid state [").unwrap();
     let target = vault.directory.path().join("selected");
@@ -4841,12 +4850,14 @@ fn corrupt_local_state_is_retained_and_published_storage_selection_is_reported_a
     }));
 }
 
+#[cfg(unix)]
 #[test]
 fn cache_reset_removes_only_the_selected_vault_cache() {
     let vault = Vault::new();
     let status = vault.json(&["cache", "status"]);
     let path = PathBuf::from(status["path"].as_str().unwrap());
     let cache_root = path.parent().unwrap().parent().unwrap().parent().unwrap();
+    assert!(cache_root.starts_with(vault.directory.path()));
     let legacy = cache_root.join(path.file_name().unwrap());
     let other = cache_root
         .join("vaults/other")
