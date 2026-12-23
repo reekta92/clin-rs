@@ -21,7 +21,8 @@ distrusted intermediate certificates), preserving the same compiler minimum.
 
 ## Mermaid YAML backend
 
-Pinstar 1.1.6 and `merman-core-clin 0.6.1` are published on crates.io.
+Pinstar 1.1.7 and `merman-core-clin 0.6.1` are published on crates.io.
+Clin uses Pinstar’s validated node and edge edits to preserve Canvas extension fields.
 Pinstar provides native flowchart, sequence, ER and state previews alongside
 independent image codec selection. It enables the parser features those
 previews use. The standalone parser still enables Gantt by default.
