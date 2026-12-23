@@ -1583,15 +1583,15 @@ max_nodes = 42
 
     #[test]
     fn coordinated_config_saves_merge_unrelated_fields_and_reject_same_field_conflicts() {
-        let _guard = ConfigTestGuard::lock();
-        let path = ClinConfig::config_path().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("config.toml");
         fs::write(&path, "# retain comment\n[core]\nmouse_enabled = true # keep inline\n[custom]\nkeep = 'unknown'\n").unwrap();
         let mut first = ClinConfig::read_existing(&path, false).unwrap();
         let mut second = first.clone();
         first.goals.word_goal = 650;
-        first.save().unwrap();
+        first.save_at(&path, true).unwrap();
         second.goals.note_goal = 7;
-        second.save().unwrap();
+        second.save_at(&path, true).unwrap();
         assert_eq!(second.goals.word_goal, 650);
         assert_eq!(second.goals.note_goal, 7);
         let source = fs::read_to_string(&path).unwrap();
@@ -1599,9 +1599,9 @@ max_nodes = 42
         assert!(source.contains("# keep inline"));
         assert!(source.contains("keep = 'unknown'"));
         first.goals.word_goal = 700;
-        first.save().unwrap();
+        first.save_at(&path, true).unwrap();
         second.goals.word_goal = 900;
-        let error = second.save().unwrap_err();
+        let error = second.save_at(&path, true).unwrap_err();
         assert_eq!(
             error
                 .downcast_ref::<crate::operation::OperationError>()
@@ -1621,8 +1621,8 @@ max_nodes = 42
 
     #[test]
     fn config_save_removes_cleared_optional_values_and_preserves_unknown_values() {
-        let _guard = ConfigTestGuard::lock();
-        let path = ClinConfig::config_path().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("config.toml");
         fs::write(
             &path,
             "[core]\nstorage_path = '/tmp/old'\ncustom = 'retain'\n",
@@ -1630,12 +1630,12 @@ max_nodes = 42
         .unwrap();
         let mut config = ClinConfig::read_existing(&path, false).unwrap();
         config.core.storage_path = None;
-        config.save().unwrap();
-        let source = fs::read_to_string(path).unwrap();
+        config.save_at(&path, true).unwrap();
+        let source = fs::read_to_string(&path).unwrap();
         assert!(!source.contains("storage_path"));
         assert!(source.contains("custom = 'retain'"));
         config.goals.note_goal = 8;
-        config.save().unwrap();
+        config.save_at(&path, true).unwrap();
     }
 
     #[test]
