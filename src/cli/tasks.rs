@@ -83,10 +83,7 @@ pub(super) fn run(context: &CommandContext, action: TasksCmd) -> Result<Output> 
         TasksCmd::Update { target, content } => {
             (target, TaskChange::Update(content.read_required()?))
         }
-        TasksCmd::Complete { target } => (
-            target,
-            TaskChange::Complete(chrono::Local::now().date_naive()),
-        ),
+        TasksCmd::Complete { target } => (target, TaskChange::Complete(jiff::Zoned::now().date())),
         TasksCmd::Reopen { target } => (target, TaskChange::Reopen),
         TasksCmd::Delete { target, yes } => {
             ensure!(

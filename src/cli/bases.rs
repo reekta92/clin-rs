@@ -91,7 +91,7 @@ fn value(value: &Value) -> serde_json::Value {
         Value::String(text) | Value::Image(text) | Value::Icon(text) | Value::Html(text) => {
             json!(text.display())
         }
-        Value::Date(value) => json!(value.to_rfc3339()),
+        Value::Date(_) => json!(value.to_text().display()),
         Value::Duration(value) => {
             json!({"months": value.months, "milliseconds": value.milliseconds})
         }

@@ -20,7 +20,7 @@ pub(crate) struct TaskLine<'a> {
 
 pub(crate) enum TaskChange {
     Update(String),
-    Complete(chrono::NaiveDate),
+    Complete(jiff::civil::Date),
     Reopen,
     Delete,
 }
@@ -130,7 +130,7 @@ impl TaskDocument {
                         "{}x {}{} {}",
                         &task.text[..indent],
                         &task.text[indent..date_offset],
-                        date.format("%Y-%m-%d"),
+                        date,
                         &task.text[date_offset..]
                     );
                     source.replace_range(task.content, &updated);
@@ -184,7 +184,7 @@ mod tests {
     fn task_edits_preserve_bom_crlf_duplicates_and_unrelated_syntax() {
         let source = "\u{feff}(A) 2024-05-01 家  +项目 @iş due:yarın\r\n\r\nplain duplicate\nplain duplicate";
         let doc = document(source);
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        let date = jiff::civil::date(2026, 11, 2);
         let completed = doc.edit(1, TaskChange::Complete(date)).unwrap();
         assert_eq!(
             completed,

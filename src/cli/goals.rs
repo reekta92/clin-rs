@@ -48,7 +48,7 @@ pub(super) fn record_saved(
 pub(super) fn run(context: &CommandContext, action: GoalsCmd) -> Result<Output> {
     let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
     let path = paths.state_path();
-    let today = chrono::Local::now().date_naive().to_string();
+    let today = jiff::Zoned::now().date().to_string();
     if matches!(action, GoalsCmd::Get) {
         let state = LocalState::read_existing(&path)?;
         let progress = state.goals.for_date(&today);

@@ -60,7 +60,7 @@ pub(crate) fn record_saved_note(
         return Ok(None);
     }
     let added = count_words(body).saturating_sub(count_words(before.unwrap_or("")));
-    let today = chrono::Local::now().date_naive().to_string();
+    let today = jiff::Zoned::now().date().to_string();
     let vault = crate::local_state::vault_identity_path(vault)?
         .to_string_lossy()
         .into_owned();
