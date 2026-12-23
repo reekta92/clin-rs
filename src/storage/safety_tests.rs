@@ -126,6 +126,21 @@ fn attachment_paths_stay_in_the_public_vault() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn scoped_scans_keep_vault_relative_ids_under_an_aliased_root() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let vault = dir.path().join("vault");
+    fs::create_dir_all(vault.join("attachments"))?;
+    fs::write(vault.join("attachments/photo.png"), "image")?;
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(vault, &alias)?;
+    let scan = fixture(&alias).scan_public_folder("attachments")?;
+    assert_eq!(scan.files.len(), 1);
+    assert_eq!(scan.files[0].id, "attachments/photo.png");
+    Ok(())
+}
+
 #[test]
 fn attachment_publication_shares_the_writer_and_preflights_missing_sources() -> Result<()> {
     let root = tempfile::tempdir()?;

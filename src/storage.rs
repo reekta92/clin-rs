@@ -651,17 +651,22 @@ impl Storage {
             }
             Err(error) => return Err(error.into()),
         }
-        self.scan_vault_with_policy_from(VaultScanPolicy::PublicFiles, &root)
+        self.scan_vault_with_policy_from(
+            VaultScanPolicy::PublicFiles,
+            &root,
+            &self.notes_dir.canonicalize()?,
+        )
     }
 
     fn scan_vault_with_policy(&self, policy: VaultScanPolicy<'_>) -> Result<VaultScan> {
-        self.scan_vault_with_policy_from(policy, &self.notes_dir)
+        self.scan_vault_with_policy_from(policy, &self.notes_dir, &self.notes_dir)
     }
 
     fn scan_vault_with_policy_from(
         &self,
         policy: VaultScanPolicy<'_>,
         root: &Path,
+        vault_root: &Path,
     ) -> Result<VaultScan> {
         let public_dataset = matches!(policy, VaultScanPolicy::PublicFiles);
         let (include_hidden, include_all_files, catalog_extensions) = match policy {
@@ -738,13 +743,10 @@ impl Storage {
                     continue;
                 }
 
-                let rel_path = match path.strip_prefix(&self.notes_dir) {
-                    Ok(r) => match r.to_str() {
-                        Some(s) => s.replace('\\', "/"),
-                        None => continue,
-                    },
-                    Err(_) => continue,
+                let Some(relative) = path.strip_prefix(vault_root)?.to_str() else {
+                    continue;
                 };
+                let rel_path = relative.replace('\\', "/");
 
                 let file_type = match entry.file_type() {
                     Ok(file_type) => file_type,
