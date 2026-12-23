@@ -116,12 +116,12 @@ fn occurrence_ranges_are_half_open_and_timed_events_retain_instants() {
     let events =
         ical::occurrences(&source, "event", date("2026-10-01"), date("2026-10-04")).unwrap();
     assert_eq!(
-        events[0].start_utc.unwrap().to_rfc3339(),
-        "2026-10-02T12:00:00+00:00"
+        events[0].start_utc.unwrap(),
+        "2026-10-02T12:00:00Z".parse::<Timestamp>().unwrap()
     );
     assert_eq!(
-        events[0].end_utc.unwrap().to_rfc3339(),
-        "2026-10-02T13:00:00+00:00"
+        events[0].end_utc.unwrap(),
+        "2026-10-02T13:00:00Z".parse::<Timestamp>().unwrap()
     );
 }
 

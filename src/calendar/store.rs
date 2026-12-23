@@ -63,18 +63,7 @@ impl Resource {
     }
 
     pub(crate) fn recurring(&self) -> Result<bool> {
-        Ok(ical::parse(&self.source)?
-            .components
-            .iter()
-            .any(|component| {
-                component.name == "VEVENT"
-                    && component.properties.iter().any(|property| {
-                        matches!(
-                            property.name.as_str(),
-                            "RRULE" | "RDATE" | "EXDATE" | "RECURRENCE-ID"
-                        )
-                    })
-            }))
+        ical::recurring(&self.source)
     }
 }
 
@@ -114,7 +103,7 @@ impl Data {
             let document = ical::parse(&resource.source)?;
             ensure!(
                 known
-                    .insert(ical::uid(&document)?, document.to_string())
+                    .insert(ical::uid(&document)?, ical::render(&document)?)
                     .is_none(),
                 OperationError::new(
                     ErrorCode::AmbiguousTarget,
@@ -130,7 +119,7 @@ impl Data {
             );
             let document = ical::parse(&source)?;
             let uid = ical::uid(&document)?;
-            let source = document.to_string();
+            let source = ical::render(&document)?;
             if let Some(existing) = known.get(&uid) {
                 ensure!(
                     *existing == source,
@@ -162,55 +151,13 @@ impl Data {
             !cancelled.load(std::sync::atomic::Ordering::Relaxed),
             OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
         );
-        let mut out = ical::parse(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//clin//Calendar//EN\r\nEND:VCALENDAR\r\n",
-        )?;
-        let mut count = 0;
-        let mut zones = BTreeMap::new();
-        let mut uids = std::collections::HashSet::new();
-        for r in self.resources.iter().filter(|r| !r.deleted) {
-            ensure!(
-                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
-            );
-            ensure!(
-                uids.insert(ical::uid(&ical::parse(&r.source)?)?),
-                OperationError::new(
-                    ErrorCode::AmbiguousTarget,
-                    "Calendars contain duplicate event UIDs; export would be ambiguous"
-                )
-            );
-            for c in ical::parse(&r.source)?.components {
-                if c.name == "VTIMEZONE" {
-                    let id = ical::value(&c, "TZID")
-                        .context("VTIMEZONE requires TZID")?
-                        .to_owned();
-                    let source = ical::Document {
-                        properties: Vec::new(),
-                        components: vec![c.clone()],
-                    }
-                    .to_string();
-                    if let Some(previous) = zones.insert(id, source.clone()) {
-                        ensure!(
-                            previous == source,
-                            OperationError::new(
-                                ErrorCode::AmbiguousTarget,
-                                "Calendars contain conflicting timezone definitions"
-                            )
-                        );
-                        continue;
-                    }
-                }
-                out.components.push(c);
-            }
-            count += 1;
-        }
-        let source = out.to_string();
-        ensure!(
-            source.len() <= ical::MAX_BYTES,
-            "Export exceeds 16 MiB; existing file retained"
-        );
-        Ok((source, count))
+        ical::export(
+            self.resources
+                .iter()
+                .filter(|r| !r.deleted)
+                .map(|r| r.source.as_str()),
+            cancelled,
+        )
     }
 
     pub(crate) fn resource(&self, id: &str) -> Result<&Resource> {
@@ -639,28 +586,9 @@ impl Service {
     }
 
     pub fn import(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
-<<<<<<< HEAD
         let source = crate::storage::documents::read_bounded_text(path, ical::MAX_BYTES)?;
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let resources = ical::prepare_import(&source, &cancelled)?;
-=======
-        let mut source = String::new();
-        fs::File::open(path)?
-            .take((ical::MAX_BYTES + 1) as u64)
-            .read_to_string(&mut source)?;
-        let resources = ical::split_import(&source)?;
-        // Validate every series before committing any of the import.
-        for source in &resources {
-            ical::Draft::from_source(source)?;
-            let date = jiff::Zoned::now().date();
-            ical::occurrences(
-                source,
-                "import",
-                date,
-                date.tomorrow().context("Date out of range")?,
-            )?;
-        }
->>>>>>> origin/main
         self.update(storage, |data| {
             data.import_events(resources, &cancelled)
                 .map(|ids| ids.len())
@@ -669,23 +597,9 @@ impl Service {
 
     pub fn export(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
         self.ensure_loaded(storage)?;
-<<<<<<< HEAD
         let (source, count) = self
             .data()
             .export_events(&std::sync::atomic::AtomicBool::new(false))?;
-=======
-        let (source, count) = ical::export(
-            self.data()
-                .resources
-                .iter()
-                .filter(|record| !record.deleted)
-                .map(|record| record.source.as_str()),
-        )?;
-        ensure!(
-            source.len() <= ical::MAX_BYTES,
-            "Export exceeds 16 MiB; existing file retained"
-        );
->>>>>>> origin/main
         crate::fsutil::atomic_create(path, source.as_bytes())
             .context("Export requires a new file path; existing files are never overwritten")?;
         Ok(count)

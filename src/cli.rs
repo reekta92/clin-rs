@@ -414,9 +414,9 @@ pub enum CalendarCmd {
     /// Expand saved event series in an explicit half-open local-date range.
     Occurrences {
         #[arg(long)]
-        from: chrono::NaiveDate,
+        from: jiff::civil::Date,
         #[arg(long)]
-        until: chrono::NaiveDate,
+        until: jiff::civil::Date,
         #[command(flatten)]
         page: Pagination,
     },

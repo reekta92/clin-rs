@@ -230,14 +230,19 @@ pub(super) fn run(context: &CommandContext, action: CalendarCmd) -> Result<Outpu
                     None
                 }
             };
+            let zone = jiff::tz::TimeZone::system();
+            let local = |time: jiff::Timestamp| {
+                time.to_zoned(zone.clone())
+                    .strftime("%Y-%m-%dT%H:%M:%S%:z")
+                    .to_string()
+            };
+            let utc = |time: jiff::Timestamp| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string();
             let items = events.into_iter().map(|event| {
-                let start = event.start_utc.map_or_else(|| event.start.date().to_string(),
-                    |time| time.with_timezone(&chrono::Local).to_rfc3339());
-                let end = event.end_utc.map_or_else(|| event.end.date().to_string(),
-                    |time| time.with_timezone(&chrono::Local).to_rfc3339());
+                let start = event.start_utc.map_or_else(|| event.start.date().to_string(), local);
+                let end = event.end_utc.map_or_else(|| event.end.date().to_string(), local);
                 json!({"id": event.resource, "title": event.title, "start": start, "end": end,
-                    "start_utc": event.start_utc.map(|time| time.to_rfc3339()),
-                    "end_utc": event.end_utc.map(|time| time.to_rfc3339()),
+                    "start_utc": event.start_utc.map(utc),
+                    "end_utc": event.end_utc.map(utc),
                     "all_day": event.all_day, "recurring": event.recurring,
                     "location": event.location, "description": event.description,
                     "linked_notes": links.as_ref().map(|links| links.get(&event.resource).cloned().unwrap_or_default()),

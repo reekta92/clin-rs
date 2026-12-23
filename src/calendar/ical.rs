@@ -1,4 +1,5 @@
 //! iCalendar is the interchange format; retain properties the editor does not own.
+use crate::operation::{ErrorCode, OperationError};
 use anyhow::{Context, Result, bail, ensure};
 use calcard_next::common::PartialDateTime;
 use calcard_next::icalendar::{
@@ -29,8 +30,8 @@ pub struct Occurrence {
     pub location: String,
     pub description: String,
     pub recurring: bool,
-    pub start_utc: Option<DateTime<Utc>>,
-    pub end_utc: Option<DateTime<Utc>>,
+    pub start_utc: Option<Timestamp>,
+    pub end_utc: Option<Timestamp>,
 }
 
 impl Occurrence {
@@ -153,7 +154,7 @@ fn append_component(source: &Document, id: u32, target: &mut Document) {
     target.components[0].component_ids.push(new_id);
 }
 
-fn render(doc: &Document) -> Result<String> {
+pub(super) fn render(doc: &Document) -> Result<String> {
     let mut output = String::new();
     doc.write_to(&mut output)?;
     Ok(output)
@@ -191,7 +192,21 @@ pub fn split_import(source: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-<<<<<<< HEAD
+pub(super) fn recurring(source: &str) -> Result<bool> {
+    let doc = parse(source)?;
+    Ok(top_level(&doc).any(|(_, component)| {
+        component.component_type == Kind::VEvent
+            && [
+                Property::Rrule,
+                Property::Rdate,
+                Property::Exdate,
+                Property::RecurrenceId,
+            ]
+            .iter()
+            .any(|name| component.has_property(name))
+    }))
+}
+
 pub(crate) fn prepare_import(
     source: &str,
     cancelled: &std::sync::atomic::AtomicBool,
@@ -201,37 +216,40 @@ pub(crate) fn prepare_import(
     for source in &resources {
         ensure!(
             !cancelled.load(std::sync::atomic::Ordering::Relaxed),
-            crate::operation::OperationError::new(
-                crate::operation::ErrorCode::Interrupted,
-                "Calendar import cancelled"
-            )
+            OperationError::new(ErrorCode::Interrupted, "Calendar import cancelled")
         );
         Draft::from_source(source)?;
-        let date = Local::now().date_naive();
+        let date = Zoned::now().date();
         occurrences(
             source,
             "import",
             date,
-            date.succ_opt().context("Date out of range")?,
+            date.tomorrow().context("Date out of range")?,
         )?;
     }
     Ok(resources)
 }
 
-fn event(c: &RawComponent<'_>) -> Event {
-    let typed: icalendar::CalendarComponent = c.clone().into();
-    typed.as_event().expect("VEVENT checked by caller").clone()
-=======
-pub fn export<'a>(sources: impl IntoIterator<Item = &'a str>) -> Result<(String, usize)> {
+pub fn export<'a>(
+    sources: impl IntoIterator<Item = &'a str>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(String, usize)> {
     let mut out = empty_calendar();
     let mut count = 0;
     let mut zones = BTreeMap::new();
     let mut uids = HashSet::new();
     for source in sources {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
+        );
         let doc = parse(source)?;
         ensure!(
             uids.insert(uid(&doc)?),
-            "Calendars contain duplicate event UIDs; export would be ambiguous"
+            OperationError::new(
+                ErrorCode::AmbiguousTarget,
+                "Calendars contain duplicate event UIDs; export would be ambiguous"
+            )
         );
         for (id, component) in top_level(&doc) {
             if component.component_type == Kind::VTimezone {
@@ -242,7 +260,10 @@ pub fn export<'a>(sources: impl IntoIterator<Item = &'a str>) -> Result<(String,
                 if let Some(previous) = zones.insert(name.to_owned(), contents.clone()) {
                     ensure!(
                         previous == contents,
-                        "Calendars contain conflicting timezone definitions"
+                        OperationError::new(
+                            ErrorCode::AmbiguousTarget,
+                            "Calendars contain conflicting timezone definitions"
+                        )
                     );
                     continue;
                 }
@@ -251,8 +272,12 @@ pub fn export<'a>(sources: impl IntoIterator<Item = &'a str>) -> Result<(String,
         }
         count += 1;
     }
-    Ok((render(&out)?, count))
->>>>>>> origin/main
+    let source = render(&out)?;
+    ensure!(
+        source.len() <= MAX_BYTES,
+        "Export exceeds 16 MiB; existing file retained"
+    );
+    Ok((source, count))
 }
 
 fn instant(entry: &Entry) -> Result<(Zoned, bool)> {
@@ -403,48 +428,20 @@ pub fn occurrences(
             TimeOrDelta::Time(time) => time,
             TimeOrDelta::Delta(duration) => instance.start.checked_add(duration)?,
         };
+        let start_utc = (!all_day).then(|| instance.start.timestamp());
+        let end_utc = (!all_day).then(|| end.timestamp());
         let local = |time: Zoned| {
             if all_day {
                 time.datetime()
             } else {
-<<<<<<< HEAD
-                start.with_timezone(&Local).naive_local()
-            };
-            let local_end = if all_day {
-                end.naive_local()
-            } else {
-                end.with_timezone(&Local).naive_local()
-            };
-            let lower = from.and_time(chrono::NaiveTime::MIN);
-            let before_range = if start == end {
-                local_end < lower
-            } else {
-                local_end <= lower
-            };
-            if local_start.date() >= until || before_range {
-                continue;
-            }
-            output.push(Occurrence {
-                resource: resource.to_owned(),
-                title: e.get_summary().unwrap_or("Untitled event").to_owned(),
-                start: local_start,
-                end: local_end,
-                all_day,
-                location: e.get_location().unwrap_or_default().to_owned(),
-                description: e.get_description().unwrap_or_default().to_owned(),
-                recurring: recurring || e.get_recurrence_id().is_some(),
-                start_utc: (!all_day).then(|| start.with_timezone(&Utc)),
-                end_utc: (!all_day).then(|| end.with_timezone(&Utc)),
-            });
-=======
                 time.with_time_zone(system.clone()).datetime()
             }
         };
         let start = local(instance.start);
         let end = local(end);
-        if start.date() >= until || end < from.at(0, 0, 0, 0) {
+        let midnight = from.at(0, 0, 0, 0);
+        if start.date() >= until || end < midnight || (end == midnight && start < end) {
             continue;
->>>>>>> origin/main
         }
         output.push(Occurrence {
             resource: resource.to_owned(),
@@ -453,6 +450,8 @@ pub fn occurrences(
                 .to_owned(),
             start,
             end,
+            start_utc,
+            end_utc,
             all_day,
             location: text(event, Property::Location)
                 .unwrap_or_default()
