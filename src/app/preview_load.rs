@@ -151,7 +151,10 @@ impl PreviewLoader {
 fn load(storage: &Storage, key: &Key) -> anyhow::Result<Source> {
     match key {
         Key::Template(folder) => Ok(Source::Template(
-            std::fs::read_to_string(storage.folder_template_config_path(folder)?)?.into(),
+            storage
+                .load_template_document(&storage.folder_template_config_path(folder)?)?
+                .source()
+                .into(),
         )),
         Key::Note(id) if id.ends_with(".draw") => Ok(Source::Draw(Arc::new(
             ::draw::DrawState::load(&storage.document_path(id)?)?.data,

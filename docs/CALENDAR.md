@@ -68,7 +68,7 @@ View tabs and dates also accept clicks. Scroll selects events; in Day it scrolls
 
 Supported data includes VEVENT, all-day and timed events, RRULE/RDATE/EXDATE, moved/cancelled recurrence overrides, and IANA timezone names. Unknown event properties, attendees, alarms, and VTIMEZONE components are retained during editing and export. Clin does not send invitations or execute alarms.
 
-Edits and deletes apply to the whole series. Changing time/repeat on a series with exceptions is refused; descriptive fields remain editable. VTODO/VJOURNAL import, custom non-IANA timezone evaluation, and `RANGE=THISANDFUTURE` are unsupported. Unsupported remote sources stay stored with a visible warning and remain exportable. Expansion is bounded to 4096 instances per query; very dense or long-running recurrence may hit the limit. Import/HTTP/export documents are limited to 16 MiB and the local store to 64 MiB.
+Edits and deletes apply to the whole series. Changing time/repeat on a series with exceptions is refused; descriptive fields remain editable. VTODO/VJOURNAL import, custom non-IANA timezone evaluation, and `RANGE=THISANDFUTURE` are unsupported. Unsupported remote sources stay stored with a visible warning and remain exportable. Expansion is bounded to 4,096 occurrences per series and 10,000 across all series per query. A series exceeding its limit is skipped with a warning; narrow the date range to retrieve it. Import/HTTP/export documents are limited to 16 MiB and the local store to 64 MiB.
 
 ## CalDAV
 
@@ -107,3 +107,11 @@ CLIN_CALDAV_TEST_URL=http://127.0.0.1:49147/caldav/ cargo test --locked calendar
 ```
 
 This proves behavior against the fixture, not compatibility with every CalDAV provider. The normal unit/interaction suite runs without a network service.
+
+The headless CLI uses the same synchronization owner and supports exact account selection, a total deadline, and structured checkpoint results; see [CLI Calendar](CLI.md#calendar). Run its local protocol acceptance separately, because both tests reset the same fixture:
+
+```sh
+CLIN_CALDAV_TEST_URL=http://127.0.0.1:49147/caldav/ cargo test --locked --test cli_rework calendar_sync_cli_simulation -- --ignored --exact
+```
+
+The fixture's local control routes expose authentication failures, delayed responses, and failures after a selected number of successful conditional writes. Delayed PUT replies occur after the fixture persists the remote write, so an observed client timeout cannot be mistaken for evidence that the write failed. These are repository-authored protocol scenarios, without a provider-specific contract or real account verification. The [simulation context](../postman/simulations/calendar.context.yaml) records the scope of exercised evidence.

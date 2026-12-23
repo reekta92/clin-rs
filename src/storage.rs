@@ -1,6 +1,7 @@
 pub(crate) mod document_recovery;
 pub mod documents;
 pub(crate) mod drafts;
+mod folders;
 pub mod metadata;
 pub mod public_moves;
 mod rename_links;
@@ -8,6 +9,7 @@ mod write_guard;
 
 use crate::config::ClinConfig;
 use crate::frontmatter;
+use crate::operation::{ErrorCode, OperationError};
 use anyhow::{Context, Result};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,18 @@ pub struct SubNote {
     pub title: String,
     pub content: String,
     pub updated_at: u64,
+}
+
+/// Parent-scoped revision, independent of unrelated records and map serialization order.
+pub(crate) fn subnotes_revision(parent_id: &str, notes: &[SubNote]) -> Result<String> {
+    Ok(documents::source_revision(&serde_json::to_vec(&(
+        parent_id, notes,
+    ))?))
+}
+
+pub(crate) struct SubnotesScan {
+    pub parents: Vec<(String, Vec<SubNote>)>,
+    pub unsupported_parents: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +189,34 @@ fn migrate_legacy_default_vault(new: &Path, warnings: &mut Vec<String>) {
 }
 
 impl Storage {
+    /// Open an existing vault without initialization, migration, or recovery.
+    pub fn open_existing(config: &ClinConfig, vault: &Path, config_path: &Path) -> Result<Self> {
+        let data_dir = fs::canonicalize(vault).context("failed to resolve vault")?;
+        anyhow::ensure!(
+            data_dir.is_dir(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "vault must be a directory"
+            )
+        );
+        let skip_dir_patterns = config
+            .list
+            .skip_dirs
+            .iter()
+            .map(|pattern| regex::Regex::new(pattern).context("invalid skip_dirs expression"))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            notes_dir: data_dir.clone(),
+            templates_dir: data_dir.join(".clin/templates"),
+            data_dir,
+            config_dir: crate::paths::AppPaths::discover(config_path.to_owned())?
+                .config_dir()
+                .to_owned(),
+            skip_dir_patterns,
+            frontmatter_policy: config.notes.frontmatter.clone(),
+        })
+    }
+
     pub fn init() -> (Result<Self>, Vec<String>) {
         let (config_res, mut warnings) = ClinConfig::load();
         let config = match config_res {
@@ -313,23 +355,34 @@ impl Storage {
         // Migration from legacy flat paths
         let legacy_per_preset = self.config_dir.join(format!("keybinds_{preset}.toml"));
         let legacy_generic = self.config_dir.join("keybinds.toml");
-
-        if !per_preset.exists() && legacy_per_preset.exists() {
-            // Create keybinds directory and migrate
-            if let Some(parent) = per_preset.parent() {
-                let _ = fs::create_dir_all(parent);
+        if !per_preset.exists() {
+            let legacy = [&legacy_per_preset, &legacy_generic]
+                .into_iter()
+                .find(|path| path.exists());
+            if let Some(legacy) = legacy {
+                // Create keybinds directory and migrate
+                let result = (|| -> Result<()> {
+                    let locked = crate::config::document::ConfigFile::lock(&per_preset, true)?;
+                    if crate::config::document::read_source(&locked.path)?.is_none() {
+                        crate::fsutil::atomic_copy(legacy, &locked.path, false)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    warnings.push(format!(
+                        "Keybind migration failed; source retained: {error:#}"
+                    ));
+                }
             }
-            let _ = std::fs::rename(&legacy_per_preset, &per_preset);
         }
-        if per_preset.exists() && legacy_generic.exists() {
-            // Generic legacy file is now superseded by per-preset — remove it
-            let _ = std::fs::remove_file(&legacy_generic);
-        }
+        // Generic legacy file is now superseded by per-preset — remove it
+        // only through an explicit maintenance action; startup retains its source.
 
         if !per_preset.exists() {
             let defaults = preset.base_keybinds();
-            match self.save_keybinds_for_preset(&defaults, preset) {
-                Ok(()) => return (defaults, warnings),
+            match defaults.initialize(&per_preset) {
+                Ok(true) => return (defaults, warnings),
+                Ok(false) => {}
                 Err(error) => {
                     warnings.push(format!(
                         "Failed to create keybind preset {}: {error}. Falling back to '{preset}' preset.",
@@ -367,9 +420,23 @@ impl Storage {
     }
 
     pub fn import_attachment(&self, src: &Path, attachments_subdir: &str) -> Result<String> {
+        let _guard = self.write_guard()?;
+        self.import_attachment_locked(src, attachments_subdir)
+    }
+
+    fn import_attachment_locked(&self, src: &Path, attachments_subdir: &str) -> Result<String> {
         let relative = Self::validated_attachment_subdir(attachments_subdir)?;
         let dir = self.public_path(attachments_subdir)?;
-        fs::create_dir_all(&dir).context("failed to create attachments directory")?;
+        let source = src
+            .canonicalize()
+            .context("failed to resolve attachment source")?;
+        anyhow::ensure!(
+            fs::metadata(&source)?.is_file(),
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                "Attachment source must be a regular file."
+            )
+        );
 
         let ext = src
             .extension()
@@ -388,7 +455,19 @@ impl Storage {
             filename
         );
         let destination = self.document_path(&id)?;
-        crate::fsutil::atomic_copy(&src.canonicalize()?, &destination, false)
+        fs::create_dir_all(&dir).context("failed to create attachments directory")?;
+        crate::fsutil::atomic_copy(&source, &destination, false)
+            .map_err(|error| {
+                if let Some(failure) = error.downcast_ref::<OperationError>()
+                    && failure.code == ErrorCode::PartialCompletion
+                    && failure.details["published"] == true
+                {
+                    let mut failure = failure.clone();
+                    failure.details["attachment_path"] = serde_json::json!(id);
+                    return anyhow::Error::new(failure).context(error);
+                }
+                error
+            })
             .context("failed to copy attachment")?;
         Ok(id)
     }
@@ -403,14 +482,20 @@ impl Storage {
                 | std::path::Component::ParentDir
                 | std::path::Component::RootDir
                 | std::path::Component::Prefix(_) => {
-                    anyhow::bail!(
-                        "attachments_subdir must be a non-empty relative path of normal components"
-                    );
+                    return Err(OperationError::new(
+                        ErrorCode::InvalidInput,
+                        "attachments_subdir must be a non-empty relative path of normal components",
+                    )
+                    .into());
                 }
             }
         }
         if normalized.as_os_str().is_empty() {
-            anyhow::bail!("attachments_subdir must be a non-empty relative path");
+            return Err(OperationError::new(
+                ErrorCode::InvalidInput,
+                "attachments_subdir must be a non-empty relative path",
+            )
+            .into());
         }
         Ok(normalized)
     }
@@ -542,7 +627,47 @@ impl Storage {
         })
     }
 
+    pub(crate) fn scan_public_vault(&self) -> Result<VaultScan> {
+        self.scan_vault_with_policy(VaultScanPolicy::PublicFiles)
+    }
+
+    pub(crate) fn scan_public_folder(&self, folder: &str) -> Result<VaultScan> {
+        let root = self.public_path(folder)?;
+        match fs::metadata(&root) {
+            Ok(metadata) => anyhow::ensure!(
+                metadata.is_dir(),
+                OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "Public folder must be a directory."
+                )
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(VaultScan {
+                    files: Vec::new(),
+                    folders: Vec::new(),
+                    complete: true,
+                    warnings: Vec::new(),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.scan_vault_with_policy_from(
+            VaultScanPolicy::PublicFiles,
+            &root,
+            &self.notes_dir.canonicalize()?,
+        )
+    }
+
     fn scan_vault_with_policy(&self, policy: VaultScanPolicy<'_>) -> Result<VaultScan> {
+        self.scan_vault_with_policy_from(policy, &self.notes_dir, &self.notes_dir)
+    }
+
+    fn scan_vault_with_policy_from(
+        &self,
+        policy: VaultScanPolicy<'_>,
+        root: &Path,
+        vault_root: &Path,
+    ) -> Result<VaultScan> {
         let public_dataset = matches!(policy, VaultScanPolicy::PublicFiles);
         let (include_hidden, include_all_files, catalog_extensions) = match policy {
             VaultScanPolicy::Notes {
@@ -560,19 +685,19 @@ impl Storage {
         let mut warnings = Vec::new();
         let mut complete = true;
 
-        let root_entries = match fs::read_dir(&self.notes_dir) {
+        let root_entries = match fs::read_dir(root) {
             Ok(e) => e,
             Err(err) => {
                 return Err(anyhow::anyhow!(
                     "failed reading notes directory {}: {}",
-                    self.notes_dir.display(),
+                    root.display(),
                     err
                 ));
             }
         };
         drop(root_entries);
 
-        let mut pending_dirs = vec![(self.notes_dir.clone(), String::new())];
+        let mut pending_dirs = vec![(root.to_owned(), String::new())];
 
         while let Some((dir_path, _rel_dir)) = pending_dirs.pop() {
             let entries = match fs::read_dir(&dir_path) {
@@ -618,13 +743,10 @@ impl Storage {
                     continue;
                 }
 
-                let rel_path = match path.strip_prefix(&self.notes_dir) {
-                    Ok(r) => match r.to_str() {
-                        Some(s) => s.replace('\\', "/"),
-                        None => continue,
-                    },
-                    Err(_) => continue,
+                let Some(relative) = path.strip_prefix(vault_root)?.to_str() else {
+                    continue;
                 };
+                let rel_path = relative.replace('\\', "/");
 
                 let file_type = match entry.file_type() {
                     Ok(file_type) => file_type,
@@ -1110,11 +1232,10 @@ impl Storage {
         let mut note = self.load_note(id)?;
         note.title = format!("{} (Copy)", note.title);
         note.updated_at = crate::ui::now_unix_secs();
-        let initial = Path::new(target_folder).join(format!("{}.{}", self.new_note_id(), ext));
-        let initial = initial.to_str().context("invalid duplicate folder")?;
-        self.document_path(initial)?;
+        let initial = format!("{}.{ext}", self.new_note_id_in(target_folder));
+        self.document_path(&initial)?;
         let target =
-            self.unique_note_id(&self.note_file_stem_from_title(&note.title), ext, initial);
+            self.unique_note_id(&self.note_file_stem_from_title(&note.title), ext, &initial);
         let source = self.note_source(&target, &note)?;
         let path = self.document_path(&target)?;
         let _guard = self.write_guard()?;
@@ -1128,12 +1249,34 @@ impl Storage {
     }
 
     pub fn trash_note(&self, id: &str) -> Result<()> {
-        let path = self.note_path(id);
-        if !path.exists() {
-            anyhow::bail!("Note does not exist");
-        }
+        let _guard = self.write_guard()?;
+        self.trash_note_locked(id)
+    }
+
+    fn trash_note_locked(&self, id: &str) -> Result<()> {
+        let path = self.trash_note_path(id)?;
         trash::delete(&path).context("failed to move note to trash")?;
         Ok(())
+    }
+
+    pub(crate) fn trash_note_path(&self, id: &str) -> Result<PathBuf> {
+        let path = self.move_path(id)?;
+        let metadata = fs::metadata(&path)?;
+        anyhow::ensure!(
+            metadata.is_file(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "Trash target must be a regular file."
+            )
+        );
+        anyhow::ensure!(
+            !metadata.permissions().readonly(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::PermissionDenied,
+                "Trash target is read-only."
+            )
+        );
+        Ok(path)
     }
 
     #[cfg(any(
@@ -1185,8 +1328,7 @@ impl Storage {
         )
     ))]
     pub fn restore_trash_items(&self, items: Vec<trash::TrashItem>) -> Result<()> {
-        trash::os_limited::restore_all(items)
-            .map_err(|e| anyhow::anyhow!("failed to restore: {e}"))?;
+        trash::os_limited::restore_all(items).context("failed to restore")?;
         Ok(())
     }
 
@@ -1213,7 +1355,7 @@ impl Storage {
         )
     ))]
     pub fn purge_trash_items(&self, items: Vec<trash::TrashItem>) -> Result<()> {
-        trash::os_limited::purge_all(items).map_err(|e| anyhow::anyhow!("failed to purge: {e}"))?;
+        trash::os_limited::purge_all(items).context("failed to purge")?;
         Ok(())
     }
 
@@ -1257,149 +1399,14 @@ impl Storage {
         Uuid::new_v4().to_string()
     }
 
-    pub fn create_folder(&self, path: &str) -> Result<()> {
-        let full_path = self.public_path(path)?;
-        fs::create_dir_all(full_path).context("failed to create folder")
-    }
-
-    pub fn trash_folder(&self, path: &str) -> Result<()> {
-        let full_path = self.public_path(path)?;
-        if !full_path.exists() {
-            anyhow::bail!("Folder does not exist");
-        }
-        trash::delete(&full_path).context("failed to move folder to trash")?;
-        Ok(())
-    }
-
-    pub fn rename_folder(&self, old_path: &str, new_path: &str) -> Result<()> {
-        let _guard = self.write_guard()?;
-        let old_full = self.public_path(old_path)?;
-        let new_full = self.public_path(new_path)?;
-        anyhow::ensure!(
-            !new_full.starts_with(&old_full),
-            "Cannot move a folder into itself"
-        );
-
-        if !old_full.is_dir() {
-            anyhow::bail!("Folder does not exist");
-        }
-        if new_full.exists() {
-            anyhow::bail!("Target folder already exists");
-        }
-        if let Some(parent) = new_full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let root = self.notes_dir.canonicalize()?;
-        let old_id = old_full
-            .strip_prefix(&root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let new_id = new_full
-            .strip_prefix(&root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let prefix = format!("{old_id}/");
-        let mut db = self.load_subnotes_db()?;
-        let parents: Vec<_> = db
-            .keys()
-            .filter_map(|id| {
-                id.strip_prefix(&prefix)
-                    .map(|suffix| (id.clone(), format!("{new_id}/{suffix}")))
-            })
-            .collect();
-        for (old, new) in &parents {
-            Self::check_subnotes_writable(&db, old)?;
-            Self::check_subnotes_writable(&db, new)?;
-            anyhow::ensure!(
-                !db.contains_key(new),
-                "destination already has subnotes; both records retained"
-            );
-        }
-        for (old, new) in &parents {
-            db.insert(new.clone(), db[old].clone());
-        }
-        if !parents.is_empty() {
-            self.save_subnotes_db(&db)?;
-        }
-        let result = (|| -> Result<()> {
-            fs::rename(&old_full, &new_full).context("failed to rename folder")?;
-            #[cfg(unix)]
-            for parent in [old_full.parent(), new_full.parent()].into_iter().flatten() {
-                fs::File::open(parent)?.sync_all()?;
-            }
-            Ok(())
-        })();
-        if !parents.is_empty() {
-            if !old_full.exists() && new_full.exists() {
-                for (old, _) in &parents {
-                    db.remove(old);
-                }
-            } else if old_full.exists() && !new_full.exists() {
-                for (_, new) in &parents {
-                    db.remove(new);
-                }
-            }
-            self.save_subnotes_db(&db)
-                .context("subnotes cleanup failed; parent records retained for inspection")?;
-        }
-        result
-    }
-
-    /// Recursively copy folder `src_rel` (relative to notes dir) into `target_folder`
-    /// (relative, "" = vault root). On name conflict at target, append " (Copy)" then
-    /// " (Copy 2)", etc. — never overwrites. Bails if `src_rel` is empty or if the
-    /// resolved destination sits inside `src_rel`'s own subtree (would recurse forever).
-    pub fn duplicate_folder(&self, src_rel: &str, target_folder: &str) -> Result<()> {
-        let _guard = self.write_guard()?;
-        if src_rel.is_empty() {
-            anyhow::bail!("Cannot copy the vault root");
-        }
-        let base = src_rel.rsplit('/').next().unwrap_or(src_rel);
-        let mut new_rel = if target_folder.is_empty() {
-            base.to_string()
+    // Vault IDs use forward slashes even on Windows.
+    pub(crate) fn new_note_id_in(&self, folder: &str) -> String {
+        let id = self.new_note_id();
+        if folder.is_empty() {
+            id
         } else {
-            format!("{target_folder}/{base}")
-        };
-
-        // Copying "a" -> "" resolves to "a" (copy in place): NOT recursion, so let the
-        // conflict-suffix loop below rename it to "a (Copy)". Only a destination that is
-        // a strict descendant of src (e.g. target="a" -> "a/a") is forbidden.
-        if new_rel.starts_with(&format!("{src_rel}/")) {
-            anyhow::bail!("Cannot copy a folder into itself");
+            format!("{folder}/{id}")
         }
-
-        let mut suffix: u32 = 0;
-        while self
-            .validate_path_within_notes_dir(&new_rel)
-            .is_some_and(|p| p.exists())
-        {
-            suffix += 1;
-            let label = if suffix == 1 {
-                format!("{base} (Copy)")
-            } else {
-                format!("{base} (Copy {suffix})")
-            };
-            new_rel = if target_folder.is_empty() {
-                label
-            } else {
-                format!("{target_folder}/{label}")
-            };
-        }
-
-        let src_full = self.public_path(src_rel)?;
-        let new_full = self.public_path(&new_rel)?;
-        anyhow::ensure!(
-            !new_full.starts_with(&src_full),
-            "Cannot copy a folder into itself"
-        );
-        if !src_full.exists() {
-            anyhow::bail!("Folder does not exist");
-        }
-        fs::create_dir_all(new_full.parent().context("copy has no parent")?)?;
-        fs::create_dir(&new_full)?;
-        copy_dir_recursive(&src_full, &new_full)?;
-        Ok(())
     }
 
     pub fn move_note(&mut self, id: &str, new_folder: &str) -> Result<String> {
@@ -1437,8 +1444,8 @@ impl Storage {
         target_id: &str,
         change: Option<(&str, &str)>,
     ) -> Result<()> {
-        let source = self.document_path(id)?;
-        let target = self.document_path(target_id)?;
+        let source = self.move_path(id)?;
+        let target = self.move_path(target_id)?;
         let check_source = || {
             if let Some((before, after)) = change {
                 anyhow::ensure!(
@@ -1457,14 +1464,22 @@ impl Storage {
             return Ok(());
         }
         if fs::metadata(&source)?.permissions().readonly() {
-            anyhow::bail!("document is read-only");
+            return Err(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::PermissionDenied,
+                "document is read-only",
+            )
+            .into());
         }
         if source == target {
             let (_, after) = change.expect("source change checked");
             return crate::fsutil::atomic_write_preserving_permissions(&source, after.as_bytes());
         }
         if target.exists() {
-            anyhow::bail!("destination already exists");
+            return Err(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::DestinationExists,
+                "destination already exists",
+            )
+            .into());
         }
         let mut db = self.load_subnotes_db()?;
         Self::check_subnotes_writable(&db, id)?;
@@ -1619,6 +1634,32 @@ impl Storage {
         self.data_dir.join(".clin").join("subnotes.bin")
     }
 
+    fn checked_subnotes_db_path(&self) -> Result<PathBuf> {
+        let directory = self.data_dir.join(".clin");
+        let path = self.subnotes_db_path();
+        for (entry, is_directory) in [(&directory, true), (&path, false)] {
+            match fs::symlink_metadata(entry) {
+                Ok(metadata)
+                    if metadata.file_type().is_symlink()
+                        || if is_directory {
+                            !metadata.is_dir()
+                        } else {
+                            !metadata.is_file()
+                        } =>
+                {
+                    return Err(OperationError::new(
+                        ErrorCode::InvalidInput,
+                        "Subnotes require a real private directory and a regular non-symlink database.",
+                    ).into());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(path)
+    }
+
     fn migrate_native_subnotes_metadata(&self) -> Result<()> {
         if self.data_dir == self.notes_dir {
             return Ok(());
@@ -1717,7 +1758,7 @@ impl Storage {
         Ok(())
     }
     fn load_subnotes_db(&self) -> Result<HashMap<String, SubNotePayload>> {
-        let path = self.subnotes_db_path();
+        let path = self.checked_subnotes_db_path()?;
         let file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
@@ -1727,15 +1768,22 @@ impl Storage {
         file.take(SUBNOTES_MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         obfuscate(&mut bytes);
-        decode_subnotes_db(&bytes)
+        decode_subnotes_db(&bytes).map_err(|error| {
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                format!("Invalid subnotes database: {error:#}"),
+            )
+            .into()
+        })
     }
 
     fn save_subnotes_db(&self, db: &HashMap<String, SubNotePayload>) -> Result<()> {
-        let path = self.subnotes_db_path();
+        let path = self.checked_subnotes_db_path()?;
         fs::create_dir_all(
             path.parent()
                 .context("subnotes database has no directory")?,
         )?;
+        self.checked_subnotes_db_path()?;
         let mut bytes = bincode::serde::encode_to_vec(db, bincode::config::standard())
             .context("failed to serialize subnotes database")?;
         // Validate the reader's allocation budget too, before replacing readable data.
@@ -1753,19 +1801,21 @@ impl Storage {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("clin"))
             || matches!(db.get(id), Some(SubNotePayload::LegacyEncrypted(_)))
         {
-            anyhow::bail!(
+            return Err(OperationError::new(ErrorCode::Unsupported,
                 "Legacy encrypted subnotes are read-only; use the previous release; original payload retained"
-            );
+            ).into());
         }
         Ok(())
     }
 
-    pub fn get_subnotes(&mut self, parent_id: &str) -> Result<Vec<SubNote>> {
+    pub fn get_subnotes(&self, parent_id: &str) -> Result<Vec<SubNote>> {
         match self.load_subnotes_db()?.remove(parent_id) {
             Some(SubNotePayload::Plain(notes)) => Ok(notes),
-            Some(SubNotePayload::LegacyEncrypted(_)) => anyhow::bail!(
-                "Legacy encrypted subnotes require the previous release; data retained"
-            ),
+            Some(SubNotePayload::LegacyEncrypted(_)) => Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Legacy encrypted subnotes require the previous release; data retained",
+            )
+            .into()),
             None => Ok(Vec::new()),
         }
     }
@@ -1782,6 +1832,15 @@ impl Storage {
         subnotes: &[SubNote],
     ) -> Result<()> {
         let _guard = self.write_guard()?;
+        self.replace_subnotes_locked(parent_id, before, subnotes)
+    }
+
+    fn replace_subnotes_locked(
+        &self,
+        parent_id: &str,
+        before: &[SubNote],
+        subnotes: &[SubNote],
+    ) -> Result<()> {
         let mut db = self.load_subnotes_db()?;
         Self::check_subnotes_writable(&db, parent_id)?;
         let current = match db.get(parent_id) {
@@ -1790,8 +1849,14 @@ impl Storage {
         };
         anyhow::ensure!(
             current == before || current == subnotes,
-            "subnotes changed on disk; reopen before saving; local edits retained"
+            OperationError::new(
+                ErrorCode::StaleRevision,
+                "Subnotes changed on disk; reopen before saving; local edits retained"
+            )
         );
+        if current == subnotes {
+            return Ok(());
+        }
         if subnotes.is_empty() {
             db.remove(parent_id);
         } else {
@@ -1828,16 +1893,24 @@ impl Storage {
 
     /// Read plaintext parents once; retain opaque legacy payloads in storage.
     pub fn get_all_subnotes(&mut self) -> Result<Vec<(String, Vec<SubNote>)>> {
-        let mut result: Vec<_> = self
-            .load_subnotes_db()?
-            .into_iter()
-            .filter_map(|(id, payload)| match payload {
-                SubNotePayload::Plain(notes) if !notes.is_empty() => Some((id, notes)),
-                _ => None,
-            })
-            .collect();
-        result.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(result)
+        Ok(self.scan_subnotes()?.parents)
+    }
+
+    pub(crate) fn scan_subnotes(&self) -> Result<SubnotesScan> {
+        let mut parents = Vec::new();
+        let mut unsupported_parents = 0;
+        for (id, payload) in self.load_subnotes_db()? {
+            match payload {
+                SubNotePayload::Plain(notes) if !notes.is_empty() => parents.push((id, notes)),
+                SubNotePayload::LegacyEncrypted(_) => unsupported_parents += 1,
+                _ => {}
+            }
+        }
+        parents.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(SubnotesScan {
+            parents,
+            unsupported_parents,
+        })
     }
 
     /// Create a minimal dummy Storage so the app can start even when `init()` fails.
@@ -1890,8 +1963,11 @@ fn obfuscate(data: &mut [u8]) {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    for entry in fs::read_dir(src).context("failed to read source folder")? {
-        let entry = entry?;
+    let mut entries = fs::read_dir(src)
+        .context("failed to read source folder")?
+        .collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
         let from = entry.path();
         let to = dst.join(entry.file_name());
         let kind = entry.file_type()?;
@@ -1901,12 +1977,51 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
             from.display()
         );
         if kind.is_dir() {
-            fs::create_dir_all(&to)?;
+            if !to.try_exists()? {
+                create_copy_directory(&from, &to)?;
+            } else {
+                anyhow::ensure!(
+                    fs::symlink_metadata(&to)?.is_dir(),
+                    "Copy destination must be a real directory"
+                );
+            }
             copy_dir_recursive(&from, &to)?;
         } else {
+            anyhow::ensure!(
+                kind.is_file(),
+                "Cannot copy a non-regular file: {}",
+                from.display()
+            );
             crate::fsutil::atomic_copy(&from, &to, false)
                 .with_context(|| format!("failed to copy {}", from.display()))?;
         }
+    }
+    let mut permissions = fs::metadata(src)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() & fs::metadata(dst)?.permissions().mode());
+    }
+    if fs::metadata(dst)?.permissions().readonly() {
+        permissions.set_readonly(true);
+    }
+    fs::set_permissions(dst, permissions)?;
+    Ok(())
+}
+
+fn create_copy_directory(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        // Retain source visibility while permitting the owner to finish the copy.
+        fs::DirBuilder::new()
+            .mode(fs::metadata(source)?.permissions().mode() | 0o700)
+            .create(destination)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = source;
+        fs::create_dir(destination)?;
     }
     Ok(())
 }

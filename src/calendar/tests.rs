@@ -24,6 +24,146 @@ fn document(events: &str) -> String {
 }
 
 #[test]
+fn shared_event_edits_retain_noops_permissions_and_conflict_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let storage = storage(root.path());
+    let mut service = store::Service::default();
+    let mut draft = ical::Draft::new(date("2026-11-06"));
+    draft.title = "Original".into();
+    let id = service
+        .update(&storage, |data| data.create_event(&draft, None, &[]))
+        .unwrap();
+    let path = root.path().join(".clin/calendar.json");
+    let before = fs::read(&path).unwrap();
+    let draft = ical::Draft::from_source(&service.data().resource(&id).unwrap().source).unwrap();
+    service
+        .update(&storage, |data| data.update_event(&id, &draft, &[]))
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let resource = service.data().resource(&id).unwrap().clone();
+    service
+        .update(&storage, |data| {
+            let resource = data
+                .resources
+                .iter_mut()
+                .find(|item| item.id == id)
+                .unwrap();
+            resource.collection = Some("https://calendar.example/events/".into());
+            resource.remote = Some(store::Remote {
+                href: "/events/a.ics".into(),
+                etag: "\"one\"".into(),
+                source: resource.source.clone(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let error = service
+        .update(&storage, |data| data.delete_event(&id, &[]))
+        .unwrap_err();
+    assert_eq!(
+        crate::operation::error_code(&error),
+        crate::operation::ErrorCode::PermissionDenied
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    service
+        .update(&storage, |data| {
+            let item = data
+                .resources
+                .iter_mut()
+                .find(|item| item.id == id)
+                .unwrap();
+            item.conflict = Some(store::Conflict {
+                remote: Some(store::Remote {
+                    href: "/events/a.ics".into(),
+                    etag: "\"two\"".into(),
+                    source: "invalid".into(),
+                }),
+            });
+            Ok(())
+        })
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(
+        service
+            .update(&storage, |data| data.resolve_conflict(&id, false))
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        service.data().resource(&id).unwrap().source,
+        resource.source
+    );
+}
+
+#[test]
+fn occurrence_ranges_are_half_open_and_timed_events_retain_instants() {
+    let source = document(
+        "BEGIN:VEVENT\r\nUID:range\r\nDTSTART;VALUE=DATE:20261001\r\nDTEND;VALUE=DATE:20261002\r\nEND:VEVENT\r\n",
+    );
+    assert!(
+        ical::occurrences(&source, "event", date("2026-10-02"), date("2026-10-03"))
+            .unwrap()
+            .is_empty()
+    );
+    let events =
+        ical::occurrences(&source, "event", date("2026-10-01"), date("2026-10-02")).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].start_utc.is_none());
+    let source = document(
+        "BEGIN:VEVENT\r\nUID:time\r\nDTSTART:20261002T120000Z\r\nDTEND:20261002T130000Z\r\nEND:VEVENT\r\n",
+    );
+    let events =
+        ical::occurrences(&source, "event", date("2026-10-01"), date("2026-10-04")).unwrap();
+    assert_eq!(
+        events[0].start_utc.unwrap(),
+        "2026-10-02T12:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(
+        events[0].end_utc.unwrap(),
+        "2026-10-02T13:00:00Z".parse::<Timestamp>().unwrap()
+    );
+}
+
+#[test]
+fn occurrence_limit_distinguishes_full_and_truncated_series() {
+    for count in [4096, 4097] {
+        let source = document(&format!(
+            "BEGIN:VEVENT\r\nUID:limit\r\nDTSTART:20261001T120000Z\r\nRRULE:FREQ=MINUTELY;COUNT={count}\r\nEND:VEVENT\r\n"
+        ));
+        let result = ical::occurrences(&source, "limit", date("2026-09-30"), date("2026-10-06"));
+        if count == 4096 {
+            assert_eq!(result.unwrap().len(), count);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("4096"));
+        }
+    }
+}
+
+#[test]
+fn occurrence_totals_are_bounded_across_resources() {
+    let source = document(
+        "BEGIN:VEVENT\r\nUID:many\r\nDTSTART:20261001T120000Z\r\nDTEND:20261001T130000Z\r\nRRULE:FREQ=MINUTELY;COUNT=4000\r\nEND:VEVENT\r\n",
+    );
+    let data = store::Data {
+        resources: (0..3)
+            .map(|_| store::Resource::new(source.clone(), None))
+            .collect(),
+        ..store::Data::default()
+    };
+    let (events, warnings) = store::expand_events(
+        &data,
+        date("2026-10-01"),
+        date("2026-10-05"),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(events.len(), 10000);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("10000"));
+}
+
+#[test]
 fn asynchronous_events_share_the_editing_snapshot_until_reload() {
     let root = tempfile::tempdir().unwrap();
     let storage = storage(root.path());
@@ -276,6 +416,10 @@ fn note_properties_preserve_body_and_links_survive_note_rename() {
     let id = uuid::Uuid::new_v4().to_string();
     store::toggle_note_link(&storage, "Note.md", &id).unwrap();
     assert_eq!(store::note_links(&storage).unwrap()[&id], ["Note.md"]);
+    let linked = fs::read(storage.note_path("Note.md")).unwrap();
+    store::set_note_link(&storage, "Note.md", &id, true).unwrap();
+    store::set_note_link(&storage, "Note.md", &id, true).unwrap();
+    assert_eq!(fs::read(storage.note_path("Note.md")).unwrap(), linked);
     let renamed = storage.rename_note("Note.md", "Renamed").unwrap();
     assert_eq!(
         store::note_links(&storage).unwrap()[&id],

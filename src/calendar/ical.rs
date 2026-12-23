@@ -1,4 +1,5 @@
 //! iCalendar is the interchange format; retain properties the editor does not own.
+use crate::operation::{ErrorCode, OperationError};
 use anyhow::{Context, Result, bail, ensure};
 use calcard_next::common::PartialDateTime;
 use calcard_next::icalendar::{
@@ -29,6 +30,8 @@ pub struct Occurrence {
     pub location: String,
     pub description: String,
     pub recurring: bool,
+    pub start_utc: Option<Timestamp>,
+    pub end_utc: Option<Timestamp>,
 }
 
 impl Occurrence {
@@ -151,7 +154,7 @@ fn append_component(source: &Document, id: u32, target: &mut Document) {
     target.components[0].component_ids.push(new_id);
 }
 
-fn render(doc: &Document) -> Result<String> {
+pub(super) fn render(doc: &Document) -> Result<String> {
     let mut output = String::new();
     doc.write_to(&mut output)?;
     Ok(output)
@@ -189,16 +192,64 @@ pub fn split_import(source: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-pub fn export<'a>(sources: impl IntoIterator<Item = &'a str>) -> Result<(String, usize)> {
+pub(super) fn recurring(source: &str) -> Result<bool> {
+    let doc = parse(source)?;
+    Ok(top_level(&doc).any(|(_, component)| {
+        component.component_type == Kind::VEvent
+            && [
+                Property::Rrule,
+                Property::Rdate,
+                Property::Exdate,
+                Property::RecurrenceId,
+            ]
+            .iter()
+            .any(|name| component.has_property(name))
+    }))
+}
+
+pub(crate) fn prepare_import(
+    source: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<String>> {
+    let resources = split_import(source)?;
+    // Validate every series before committing any of the import.
+    for source in &resources {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            OperationError::new(ErrorCode::Interrupted, "Calendar import cancelled")
+        );
+        Draft::from_source(source)?;
+        let date = Zoned::now().date();
+        occurrences(
+            source,
+            "import",
+            date,
+            date.tomorrow().context("Date out of range")?,
+        )?;
+    }
+    Ok(resources)
+}
+
+pub fn export<'a>(
+    sources: impl IntoIterator<Item = &'a str>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(String, usize)> {
     let mut out = empty_calendar();
     let mut count = 0;
     let mut zones = BTreeMap::new();
     let mut uids = HashSet::new();
     for source in sources {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
+        );
         let doc = parse(source)?;
         ensure!(
             uids.insert(uid(&doc)?),
-            "Calendars contain duplicate event UIDs; export would be ambiguous"
+            OperationError::new(
+                ErrorCode::AmbiguousTarget,
+                "Calendars contain duplicate event UIDs; export would be ambiguous"
+            )
         );
         for (id, component) in top_level(&doc) {
             if component.component_type == Kind::VTimezone {
@@ -209,7 +260,10 @@ pub fn export<'a>(sources: impl IntoIterator<Item = &'a str>) -> Result<(String,
                 if let Some(previous) = zones.insert(name.to_owned(), contents.clone()) {
                     ensure!(
                         previous == contents,
-                        "Calendars contain conflicting timezone definitions"
+                        OperationError::new(
+                            ErrorCode::AmbiguousTarget,
+                            "Calendars contain conflicting timezone definitions"
+                        )
                     );
                     continue;
                 }
@@ -218,7 +272,12 @@ pub fn export<'a>(sources: impl IntoIterator<Item = &'a str>) -> Result<(String,
         }
         count += 1;
     }
-    Ok((render(&out)?, count))
+    let source = render(&out)?;
+    ensure!(
+        source.len() <= MAX_BYTES,
+        "Export exceeds 16 MiB; existing file retained"
+    );
+    Ok((source, count))
 }
 
 fn instant(entry: &Entry) -> Result<(Zoned, bool)> {
@@ -345,7 +404,13 @@ pub fn occurrences(
     let system = TimeZone::system();
     let lower = system.to_timestamp(from.at(0, 0, 0, 0))?;
     let upper = system.to_timestamp(until.at(0, 0, 0, 0))?;
-    let expanded = doc.expand_dates_between(&system, lower, upper, 4096);
+    // The expander silently truncates at its limit. Probe one extra instance.
+    const MAX_OCCURRENCES: usize = 4096;
+    let expanded = doc.expand_dates_between(&system, lower, upper, MAX_OCCURRENCES + 1);
+    ensure!(
+        expanded.events.len() <= MAX_OCCURRENCES,
+        "Calendar series exceeds {MAX_OCCURRENCES} occurrences; narrow the date range"
+    );
     ensure!(
         expanded.errors.is_empty(),
         "Calendar recurrence expansion failed: {:?}",
@@ -369,6 +434,8 @@ pub fn occurrences(
             TimeOrDelta::Time(time) => time,
             TimeOrDelta::Delta(duration) => instance.start.checked_add(duration)?,
         };
+        let start_utc = (!all_day).then(|| instance.start.timestamp());
+        let end_utc = (!all_day).then(|| end.timestamp());
         let local = |time: Zoned| {
             if all_day {
                 time.datetime()
@@ -378,7 +445,8 @@ pub fn occurrences(
         };
         let start = local(instance.start);
         let end = local(end);
-        if start.date() >= until || end < from.at(0, 0, 0, 0) {
+        let midnight = from.at(0, 0, 0, 0);
+        if start.date() >= until || end < midnight || (end == midnight && start < end) {
             continue;
         }
         output.push(Occurrence {
@@ -388,6 +456,8 @@ pub fn occurrences(
                 .to_owned(),
             start,
             end,
+            start_utc,
+            end_utc,
             all_day,
             location: text(event, Property::Location)
                 .unwrap_or_default()
@@ -402,13 +472,17 @@ pub fn occurrences(
     Ok(output)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Draft {
     pub title: String,
     pub start: String,
     pub end: String,
+    #[serde(default)]
     pub location: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub repeat: String,
 }
 

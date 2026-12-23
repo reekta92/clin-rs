@@ -80,185 +80,12 @@ pub const VIRTUAL_SMART_LABEL: &str = "Smart";
 pub const VIRTUAL_SUBNOTES_PATH: &str = "__clin_virtual__/subnotes";
 pub const VIRTUAL_SUBNOTES_LABEL: &str = "Subnotes";
 
-#[derive(Debug, Clone, Default)]
-pub struct SearchQuery {
-    pub text: String,
-    pub folder_filter: Option<String>,
-    pub pinned_only: bool,
-    pub tag_filter: Option<Vec<String>>,
-    pub grep_mode: bool,
-    pub grep_text: String,
-    pub subnote_text: Option<String>,
-}
+pub use crate::search::{SearchQuery, parse_search_query};
 
 #[derive(Debug, Clone, Default)]
 pub struct HelpSearchState {
     pub popup: Option<crate::ui::quick_search::QuickSearch<(usize, String)>>,
     pub highlight_row: Option<usize>,
-}
-
-fn find_filter_tokens(s: &str) -> Vec<(usize, &'static str)> {
-    let spaced = [" f:", " g:", " p:", " t:", " sn:"];
-    let bare = ["f:", "g:", "p:", "t:", "sn:"];
-    let mut tokens: Vec<(usize, &'static str)> = Vec::new();
-
-    let is_escaped = |s: &str, pos: usize, _prefix_len: usize| -> bool {
-        if pos < 3 {
-            return false;
-        }
-        &s[pos - 3..pos] == "\\e\\"
-    };
-
-    for &prefix in &spaced {
-        let mut start = 0;
-        while let Some(pos) = s[start..].find(prefix) {
-            let abs_pos = start + pos;
-            if !is_escaped(s, abs_pos, prefix.len()) {
-                tokens.push((abs_pos, prefix));
-            }
-            start = abs_pos + prefix.len();
-        }
-    }
-
-    for &prefix in &bare {
-        if s.starts_with(prefix)
-            && !tokens.iter().any(|&(p, _)| p == 0)
-            && !is_escaped(s, 0, prefix.len())
-        {
-            tokens.push((0, prefix));
-        }
-    }
-    tokens.sort_by_key(|&(pos, _)| pos);
-    tokens
-}
-
-fn strip_escape_filter(s: &str) -> String {
-    if !s.contains("\\e\\") {
-        return s.to_string();
-    }
-    let filter_chars = ['f', 'g', 'p', 't'];
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().collect::<Vec<_>>().into_iter().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.peek() == Some(&'e') {
-            chars.next();
-            if chars.peek() == Some(&'\\') {
-                chars.next();
-
-                let next = chars.peek().copied();
-                let after = {
-                    let mut it = chars.clone();
-                    it.next();
-                    it.next()
-                };
-                let is_filter = next
-                    .zip(after)
-                    .is_some_and(|(ch, colon)| filter_chars.contains(&ch) && colon == ':');
-                if is_filter {
-                    continue;
-                }
-
-                out.push('\\');
-                out.push('e');
-                out.push('\\');
-            } else {
-                out.push('\\');
-                out.push('e');
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-pub fn parse_search_query(query: &str, tags_enabled: bool, subnotes_enabled: bool) -> SearchQuery {
-    let text = query.to_string();
-    let mut folder_filter = None;
-    let mut pinned_only = false;
-    let mut grep_mode = false;
-    let mut grep_text = String::new();
-    let mut tag_filter = None;
-    let mut subnote_text = None;
-
-    let tokens = find_filter_tokens(&text);
-    // Disabled features: leave their tokens in the query as literal text.
-    let tokens: Vec<(usize, &'static str)> = tokens
-        .into_iter()
-        .filter(|&(_, prefix)| match prefix {
-            " t:" | "t:" => tags_enabled,
-            " sn:" | "sn:" => subnotes_enabled,
-            _ => true,
-        })
-        .collect();
-    if tokens.is_empty() {
-        return SearchQuery {
-            text,
-            folder_filter,
-            pinned_only,
-            grep_mode,
-            grep_text,
-            tag_filter,
-            subnote_text,
-        };
-    }
-
-    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(tokens.len());
-
-    for i in 0..tokens.len() {
-        let (pos, prefix) = tokens[i];
-        let val_start = pos + prefix.len();
-        let val_end = tokens.get(i + 1).map_or(text.len(), |&(next, _)| next);
-        let value = text[val_start..val_end].trim().to_string();
-        ranges.push((pos, val_end));
-
-        match prefix {
-            " f:" | "f:" => {
-                folder_filter = Some(if value.is_empty() {
-                    String::new()
-                } else {
-                    strip_escape_filter(&value)
-                });
-            }
-            " p:" | "p:" => {
-                pinned_only = true;
-            }
-            " g:" | "g:" => {
-                grep_mode = true;
-                grep_text = strip_escape_filter(&value);
-            }
-            " t:" | "t:" => {
-                let stripped = strip_escape_filter(&value);
-                let tags: Vec<String> = stripped
-                    .split(',')
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                tag_filter = Some(tags);
-            }
-            " sn:" | "sn:" => {
-                subnote_text = Some(strip_escape_filter(&value));
-            }
-            _ => {}
-        }
-    }
-
-    let mut clean = text.clone();
-    for (start, end) in ranges.into_iter().rev() {
-        clean.replace_range(start..end, "");
-    }
-    clean = strip_escape_filter(&clean);
-    clean = clean.trim().to_string();
-
-    SearchQuery {
-        text: clean,
-        folder_filter,
-        pinned_only,
-        grep_mode,
-        grep_text,
-        tag_filter,
-        subnote_text,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1617,15 +1444,8 @@ impl App {
     ) -> (std::io::Result<std::process::ExitStatus>, String) {
         suspend_for_external();
 
-        let parts: Vec<&str> = command.split_whitespace().collect();
-        let (program, cmd_args) = parts
-            .split_first()
-            .map(|(p, a)| (*p, a.to_vec()))
-            .unwrap_or(("vi", vec![]));
-        let mut command = std::process::Command::new(program);
-        for arg in cmd_args {
-            command.arg(arg);
-        }
+        let mut command = crate::fsutil::external_command(command);
+        let program = command.get_program().to_string_lossy().into_owned();
         for arg in extra_args {
             command.arg(arg);
         }
@@ -1889,6 +1709,7 @@ impl App {
             };
             match self.storage.save_document(&baseline, &source) {
                 Ok(snapshot) => {
+                    self.record_saved_note_goals(Some(&baseline), &snapshot);
                     let cleanup = self.clear_saved_draft(&snapshot);
                     self.editor
                         .adopt_frontmatter(snapshot.source())
@@ -1922,23 +1743,18 @@ impl App {
         {
             let path = path.clone();
             let result = (|| -> anyhow::Result<()> {
-                let _guard = self.storage.write_guard()?;
                 let baseline = self.editor.template_source.as_ref().ok_or_else(|| {
                     anyhow::anyhow!("template baseline missing; reopen before saving")
                 })?;
-                let current = std::fs::read_to_string(&path)?;
-                if &current != baseline {
-                    anyhow::bail!("template changed on disk; original retained");
-                }
-                if current.replace("\r\n", "\n") == content {
-                    return Ok(());
-                }
+                let baseline = self.storage.template_snapshot(&path, baseline.clone())?;
+                let unchanged = baseline.source().replace("\r\n", "\n") == content;
+                let content = if unchanged {
+                    baseline.source().to_owned()
+                } else {
+                    content
+                };
                 let folder_config = crate::templates::is_folder_template_config(&path);
-                if folder_config {
-                    self.storage.check_folder_template_config_path(&path)?;
-                    crate::templates::FolderTemplateConfig::parse(&content)?;
-                }
-                let destination = if folder_config {
+                let destination = if folder_config || unchanged {
                     path.clone()
                 } else {
                     toml::from_str::<Template>(&content).map_or_else(
@@ -1946,24 +1762,11 @@ impl App {
                         |template| self.storage.template_path(&template.name),
                     )
                 };
-                if destination == path {
-                    crate::fsutil::atomic_write_preserving_permissions(&path, content.as_bytes())?;
-                } else {
-                    if std::fs::metadata(&path)?.permissions().readonly() {
-                        anyhow::bail!("template is read-only");
-                    }
-                    crate::fsutil::atomic_create_preserving_permissions(
-                        &destination,
-                        &path,
-                        content.as_bytes(),
-                    )?;
-                    if let Err(error) = std::fs::remove_file(&path) {
-                        let _ = std::fs::remove_file(&destination);
-                        return Err(error.into());
-                    }
-                }
-                self.editor.template_edit_path = Some(destination);
-                self.editor.template_source = Some(content);
+                let saved =
+                    self.storage
+                        .save_template_document_to(&baseline, &content, &destination)?;
+                self.editor.template_edit_path = Some(self.storage.data_dir.join(saved.id()));
+                self.editor.template_source = Some(saved.source().to_owned());
                 Ok(())
             })();
             return result.map_err(|error| {
@@ -2022,10 +1825,11 @@ impl App {
             } else {
                 self.storage.create_document(&target, &source)?
             };
-            Ok(saved.retain_recovery_id(baseline))
+            Ok((baseline.clone(), saved.retain_recovery_id(baseline)))
         })();
         match prepared {
-            Ok(snapshot) => {
+            Ok((baseline, snapshot)) => {
+                self.record_saved_note_goals(Some(&baseline), &snapshot);
                 let saved_id = snapshot.id().to_owned();
                 self.editor.editing_id = Some(saved_id.clone());
                 self.editor
@@ -2033,29 +1837,7 @@ impl App {
                     .map_err(|error| format!("Saved; editor synchronization failed: {error:#}"))?;
                 self.editor.note_baseline = Some(snapshot.clone());
 
-                let current_words = crate::goals::count_words(&note.content);
-                let mut diff = 0;
-                if current_words > self.editor.initial_word_count {
-                    diff = current_words - self.editor.initial_word_count;
-                }
-                self.editor.initial_word_count = current_words;
-
-                let vault_identity =
-                    crate::local_state::vault_identity_path(&self.storage.data_dir)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|_| self.storage.data_dir.to_string_lossy().into_owned());
-                let progress = {
-                    let progress = self.get_current_goals_progress();
-                    progress.words_written += diff;
-                    progress.notes_modified.insert(crate::goals::TrackedNote {
-                        vault: vault_identity,
-                        note_id: saved_id,
-                    });
-                    progress.clone()
-                };
-                if let Err(error) = self.save_goals_progress(&progress) {
-                    self.set_temporary_status(&format!("Failed to save local state: {error}"));
-                }
+                self.editor.initial_word_count = crate::goals::count_words(&note.content);
                 self.request_notes_reconcile();
                 self.clear_saved_draft(&snapshot)
                     .map_err(|error| format!("Note saved; draft cleanup failed: {error:#}"))?;
@@ -2528,6 +2310,27 @@ mod tests {
         assert_eq!(app.goals_progress.words_written, 14);
         // notes_modified: 2 unique notes
         assert_eq!(app.goals_progress.notes_modified.len(), 2);
+
+        let state_path = app.storage.config_dir.join("state.json");
+        let committed = std::fs::read(&state_path).expect("saved goals state");
+        app.autosave().expect("unchanged autosave");
+        assert_eq!(std::fs::read(&state_path).unwrap(), committed);
+        let id = app.editor.editing_id.clone().unwrap();
+        std::fs::write(app.storage.notes_dir.join(&id), "concurrent edit").unwrap();
+        app.editor.body = crate::editor_document::EditorDocument::from_text("lost extra words");
+        assert!(app.autosave().is_err());
+        assert_eq!(std::fs::read(&state_path).unwrap(), committed);
+
+        app.config.features.goals = crate::config::FeatureState::Disabled;
+        app.config.save().unwrap();
+        std::fs::write(
+            app.storage.notes_dir.join(id),
+            app.editor.note_baseline.as_ref().unwrap().source(),
+        )
+        .unwrap();
+        app.editor.body = crate::editor_document::EditorDocument::from_text("disabled words");
+        app.autosave().expect("save with goals disabled");
+        assert_eq!(std::fs::read(&state_path).unwrap(), committed);
     }
 
     #[test]
@@ -2721,7 +2524,7 @@ mod tests {
         app.popups.active = Some(crate::popups::ActivePopup::Goals(popup));
         app.confirm_goals_popup();
 
-        assert_eq!(app.config.goals.word_goal, 750);
+        assert_eq!(app.config.goals.word_goal, 750, "{:?}", app.status);
 
         // Execute set note goal action
         crate::actions::execute_action("settings.note_goal", &mut app, None)

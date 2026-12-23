@@ -41,7 +41,7 @@ impl Fixture {
             data_dir: root.path().join("vault"),
             notes_dir: root.path().join("vault"),
             config_dir: root.path().join("vault/.clin"),
-            templates_dir: root.path().join("templates"),
+            templates_dir: root.path().join("vault/.clin/templates"),
             skip_dir_patterns: Vec::new(),
             frontmatter_policy: crate::frontmatter::WritePolicy::default(),
         };
@@ -1010,7 +1010,7 @@ fn calendar_schedule_form_links_note_and_returns_from_editor() {
     assert_eq!(f.app.calendar.data().resources.len(), 1);
     drive(&mut f.app, key(KeyCode::Delete));
     drive(&mut f.app, key(KeyCode::Char('y')));
-    assert!(f.app.calendar.data().resources.is_empty());
+    assert_eq!(f.app.calendar.data().resources.len(), 0);
     assert!(f.app.storage.note_path("selected.md").exists());
 }
 
@@ -1023,7 +1023,7 @@ fn calendar_form_retains_invalid_input_and_renders_all_views_at_small_sizes() {
         &mut f.app,
         Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
     );
-    assert!(f.app.calendar.data().resources.is_empty());
+    assert_eq!(f.app.calendar.data().resources.len(), 0);
     assert!(
         f.app
             .calendar_view
@@ -1604,7 +1604,7 @@ fn palette_history_restores_public_source_templates_and_nested_help() {
             let snapshot = f.app.storage.load_document("board.base").unwrap();
             f.app.open_public_document(snapshot);
         } else {
-            let path = f.app.storage.templates_dir.join("sample.md");
+            let path = f.app.storage.templates_dir.join("sample.toml");
             fs::write(&path, "Template body\n").unwrap();
             f.app.open_template_source(&path, "Template body\n".into());
         }

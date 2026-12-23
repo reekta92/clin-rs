@@ -44,11 +44,7 @@ pub fn bootstrap_app(open_title: Option<String>, force_setup: bool) -> Result<Ap
     if let Some(title) = open_title
         && !app.open_note_by_title(&title)
     {
-        eprintln!(
-            "{}",
-            crate::console::error(&format!("No note found with title: {title}"))
-        );
-        std::process::exit(1);
+        anyhow::bail!("No note found with title: {title}");
     }
     Ok(app)
 }

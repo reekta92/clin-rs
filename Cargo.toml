@@ -95,7 +95,7 @@ assets = [
 ]
 
 [dependencies]
-draw = { package = "draw-rs", version = "0.1.4" }
+draw = { package = "draw-rs", version = "0.1.5" }
 anyhow = "1.0"
 base64 = "0.23"
 arboard = "3.6.1"
@@ -115,7 +115,7 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 rand = "0.10"
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 graf = { package = "graf-rs", version = "1.1.4" }
-pinstar = { version = "1.1.6", default-features = false, features = ["images", "mermaid-preview"] }
+pinstar = { version = "1.1.7", default-features = false, features = ["images", "mermaid-preview"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 # Keep existing imports while using YAML Organization's maintained backend.

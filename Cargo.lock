@@ -984,9 +984,9 @@ dependencies = [
 
 [[package]]
 name = "draw-rs"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88ffc4ce0d626e35afbfab0d4e34cc3f2910e5fec47c9f2f6d1d2f412f8ceef6"
+checksum = "a48c87c3bb1da2866c41d7ed1dc3e9f95f5ac0266a456488ac4b3692f9e2f56b"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -2967,9 +2967,9 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinstar"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "695b4f34ca537eb5ad3771f6a3eb7f722ec16e1f858673127d16357c3549a205"
+checksum = "6c4f4f963e7e260b72c9e738f91d73e7dd7aad999843238780d06b91b3e95132"
 dependencies = [
  "anyhow",
  "crossterm",

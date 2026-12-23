@@ -119,10 +119,13 @@ impl Query {
             .get(view_index)
             .context("base view index out of bounds")?;
         if !view.layout.supported() {
-            bail!(
-                "unsupported Bases view {:?}; configuration retained",
-                view.layout.name()
-            );
+            bail!(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::Unsupported,
+                format!(
+                    "unsupported Bases view {:?}; configuration retained",
+                    view.layout.name()
+                ),
+            ));
         }
         let layout_options = super::layout_options::LayoutOptions::parse(view)?;
         if view.group_order.is_some() && view.group_by.is_none() {

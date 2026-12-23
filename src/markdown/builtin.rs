@@ -2052,6 +2052,27 @@ mod tests {
     }
 
     #[test]
+    fn supported_mermaid_diagram_kinds_keep_generic_titles_and_source_anchors() {
+        for literal in [
+            "sequenceDiagram\nA->>B: hello",
+            "erDiagram\nUSER ||--o{ NOTE : owns",
+            "stateDiagram-v2\n[*] --> Ready",
+        ] {
+            let source = format!("before\n```mermaid\n{literal}\n```\nafter");
+            let lines = render_test(&source, 100, true, false);
+            let output = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+            assert!(output.contains("Mermaid diagram"), "{output}");
+            assert!(!output.contains("showing source"), "{output}");
+            let document = RenderedDocument::new(lines);
+            for anchor in ["before", "after"] {
+                let line = source.lines().position(|line| line == anchor).unwrap();
+                let rendered = document.source_to_rendered_position(line, 0);
+                assert!(line_text(document.line(rendered).unwrap()).contains(anchor));
+            }
+        }
+    }
+
+    #[test]
     fn mermaid_errors_retain_fenced_source_and_explanation() {
         for literal in [
             "flowchart TD\nA[broken",

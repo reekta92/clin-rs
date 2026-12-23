@@ -14,6 +14,8 @@ http.createServer((req, res) => {
   const path = new URL(req.url, "http://localhost").pathname.replace(/^\/imports(?=\/|$)/, "");
   if (req.method !== "GET") { res.writeHead(501); return res.end(); }
   if (path === "/article.html") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(article); }
+  if (path === "/plain") { res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }); return res.end("Remote α\nbody\n"); }
+  if (path === "/empty") { res.writeHead(200, { "Content-Type": "text/plain" }); return res.end(""); }
   if (path === "/redirect" || path === "/loop" || path === "/unsafe") {
     res.writeHead(302, { Location: path === "/redirect" ? "/imports/article.html" : path === "/loop" ? "/imports/loop" : "file:///etc/passwd" });
     return res.end();

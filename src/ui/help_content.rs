@@ -453,19 +453,19 @@ const TEMPLATES_SUGGESTIONS: &[HelpSuggestion] = &[
 const ABOUT_SUGGESTIONS: &[HelpSuggestion] = &[
     tip(
         "Config edit shortcut",
-        "Type `` clin config edit `` in your terminal to open config.toml in your default editor.",
+        "Use `` clin config edit `` to edit a private config copy and validate it before publishing.",
     ),
     tip(
         "CLI quick capture",
-        "Run `` clin notes quick <text> `` to append a brief thought directly to your default inbox note.",
+        "Run `` clin notes create --title Thought --body <text> `` to save a new note without opening the TUI.",
     ),
     tip(
         "Dump keybinds configuration",
         "Run `` clin keybinds export `` to dump the current active keybinding config as editable TOML.",
     ),
     tip(
-        "Run database migrations",
-        "Run `` clin storage migrate `` in your terminal if you need to migrate your database or note directory.",
+        "Copy a vault explicitly",
+        "Run `` clin maintenance migrate --from SOURCE --yes `` to copy an explicit source into the selected vault. Existing files require an explicit conflict policy.",
     ),
     tip(
         "Check version",

@@ -6,7 +6,6 @@ use anyhow::{Context, Result};
 use crossterm::event::KeyEvent;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
 // ── Generic keybind-section helpers ─────────────────────────────────────────
@@ -27,7 +26,7 @@ fn merge_section<A: std::hash::Hash + std::cmp::Eq + Clone + std::fmt::Debug>(
                 )),
             }
         }
-        if !combos.is_empty() {
+        if strs.is_empty() || !combos.is_empty() {
             into.insert(action.clone(), combos);
         }
     }
@@ -62,10 +61,9 @@ pub(crate) fn repair_legacy_preset_sequences(
         ],
         _ => return Ok(false),
     };
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).context("failed to read keybind preset"),
+    let locked = crate::config::document::ConfigFile::lock(path, true)?;
+    let Some(raw) = crate::config::document::read_source(&locked.path)? else {
+        return Ok(false);
     };
     let mut doc = raw
         .parse::<toml_edit::DocumentMut>()
@@ -86,7 +84,8 @@ pub(crate) fn repair_legacy_preset_sequences(
         }
     }
     if changed {
-        crate::fsutil::atomic_write(path, doc.to_string().as_bytes())
+        locked
+            .publish(Some(&raw), &doc.to_string())
             .context("failed to write repaired keybind preset")?;
     }
     Ok(changed)
@@ -162,16 +161,18 @@ impl Keybinds {
         base: Keybinds,
         warnings: &mut Vec<String>,
     ) -> Result<Keybinds> {
+        let content = crate::config::document::read_source(path)?.unwrap_or_default();
+        Self::parse_layered(&content, base, warnings)
+    }
+
+    pub fn parse_layered(
+        content: &str,
+        base: Keybinds,
+        warnings: &mut Vec<String>,
+    ) -> Result<Keybinds> {
         let mut keybinds = base;
-
-        if !path.exists() {
-            return Ok(keybinds);
-        }
-
-        let content = fs::read_to_string(path).context("failed to read keybinds file")?;
-
         let toml: KeybindsToml =
-            toml::from_str(&content).context("failed to parse keybinds file")?;
+            toml::from_str(content).context("failed to parse keybinds file")?;
 
         merge_section(&mut keybinds.global, &toml.global, warnings);
         merge_section(&mut keybinds.list, &toml.list, warnings);
@@ -190,13 +191,19 @@ impl Keybinds {
         let toml = self.to_toml();
         let content = toml::to_string_pretty(&toml).context("failed to serialize keybinds")?;
 
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).context("failed to create keybinds directory")?;
-        }
-
-        crate::fsutil::atomic_write(path, content.as_bytes())?;
-
+        let locked = crate::config::document::ConfigFile::lock(path, true)?;
+        let before = crate::config::document::read_source(&locked.path)?;
+        locked.publish(before.as_deref(), &content)?;
         Ok(())
+    }
+
+    pub(crate) fn initialize(&self, path: &Path) -> Result<bool> {
+        let locked = crate::config::document::ConfigFile::lock(path, true)?;
+        if crate::config::document::read_source(&locked.path)?.is_some() {
+            return Ok(false);
+        }
+        let content = toml::to_string_pretty(&self.to_toml())?;
+        locked.publish(None, &content)
     }
 
     pub fn to_toml(&self) -> KeybindsToml {
@@ -1008,6 +1015,25 @@ mod tests {
             assert_eq!(loaded.outline, expected.outline);
             assert_eq!(loaded.setup, expected.setup);
         }
+    }
+
+    #[test]
+    fn empty_override_unbinds_an_action_and_initialization_preserves_existing_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("default.toml");
+        std::fs::write(&path, "[list]\nquit = []\n").unwrap();
+        assert!(!Keybinds::default().initialize(&path).unwrap());
+        let mut warnings = Vec::new();
+        let keybinds = Keybinds::load_layered(&path, Keybinds::default(), &mut warnings).unwrap();
+        assert_eq!(
+            keybinds.list[&ListAction::Quit].as_slice(),
+            &[] as &[KeyCombo]
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "[list]\nquit = []\n"
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
 

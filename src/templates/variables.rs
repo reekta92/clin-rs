@@ -150,7 +150,7 @@ impl Storage {
         loop {
             let path = current.join(FOLDER_TEMPLATE_CONFIG);
             self.check_folder_template_config_path(&path)?;
-            match fs::read_to_string(&path) {
+            match crate::storage::documents::read_bounded_text(&path, 16 * 1024 * 1024) {
                 Ok(content) => {
                     let config = FolderTemplateConfig::parse(&content)
                         .with_context(|| format!("failed to load {}", path.display()))?;
@@ -160,7 +160,9 @@ impl Storage {
                         break;
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
                 Err(e) => {
                     return Err(e).with_context(|| format!("failed to read {}", path.display()));
                 }

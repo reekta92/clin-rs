@@ -5,6 +5,7 @@ use super::{
     documents::{DocumentChange, DocumentSnapshot},
     write_guard::CoordinationGuard,
 };
+use crate::operation::{ErrorCode, OperationError};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,6 +54,28 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 impl Storage {
+    pub fn pending_document_recovery(&self) -> Result<bool> {
+        Ok(!self.document_recovery_records()?.is_empty())
+    }
+
+    pub fn document_recovery_records(&self) -> Result<Vec<PathBuf>> {
+        let mut records = Vec::new();
+        let directory = self.document_recovery_dir(false)?;
+        if directory.try_exists()? {
+            for entry in fs::read_dir(directory)? {
+                records.push(entry?.path());
+            }
+        }
+        for name in ["editor_draft.bin", "document-recovery"] {
+            let path = self.data_dir.join(".clin").join(name);
+            if path.try_exists()? {
+                records.push(path);
+            }
+        }
+        records.sort();
+        Ok(records)
+    }
+
     fn document_recovery_dir(&self, create: bool) -> Result<PathBuf> {
         let root = self.data_dir.canonicalize()?;
         let mut directory = root;
@@ -172,6 +195,7 @@ impl Storage {
     pub(crate) fn abort_document_transaction(&self, journal: DocumentTransaction) -> Result<()> {
         self.remove_document_record(&journal.path)
     }
+    /// Applies guarded edits under the caller's write guard, journaling them and rolling back on failure.
     pub(crate) fn apply_document_changes(
         &self,
         plans: Vec<(DocumentSnapshot, String)>,
@@ -187,28 +211,37 @@ impl Storage {
         // Preflight every target. Each actual write rechecks baseline and uses permission-preserving atomic replacement.
         for (baseline, _) in &plans {
             if self.load_document(baseline.id())?.source() != baseline.source() {
-                bail!(
-                    "{}: document changed on disk; reload before saving",
-                    baseline.id()
-                );
+                bail!(OperationError::new(
+                    ErrorCode::StaleRevision,
+                    format!(
+                        "{}: document changed on disk; reload before saving",
+                        baseline.id()
+                    )
+                ));
             }
             if std::fs::metadata(self.document_path(baseline.id())?)?
                 .permissions()
                 .readonly()
             {
-                bail!("{}: document is read-only", baseline.id());
+                bail!(OperationError::new(
+                    ErrorCode::PermissionDenied,
+                    format!("{}: document is read-only", baseline.id())
+                ));
             }
         }
         if cancelled.load(Ordering::Relaxed) {
-            bail!("document edits cancelled");
+            bail!(OperationError::new(
+                ErrorCode::Interrupted,
+                "document edits cancelled"
+            ));
         }
         let journal = self.begin_document_transaction(&plans)?;
         let mut changes = Vec::new();
         for (before, source) in plans {
             let result = if cancelled.load(Ordering::Relaxed) {
-                Err(anyhow::anyhow!("document edits cancelled"))
+                Err(OperationError::new(ErrorCode::Interrupted, "document edits cancelled").into())
             } else {
-                self.save_document(&before, &source)
+                self.save_document_locked(&before, &source)
             };
             match result {
                 Ok(after) => {
@@ -232,7 +265,7 @@ impl Storage {
             return self.abort_document_changes(
                 changes,
                 journal,
-                anyhow::anyhow!("document edits cancelled"),
+                OperationError::new(ErrorCode::Interrupted, "document edits cancelled").into(),
                 false,
             );
         }
@@ -261,17 +294,38 @@ impl Storage {
     ) -> Result<Vec<DocumentChange>> {
         let mut failures = Vec::new();
         for change in changes.iter().rev() {
-            if let Err(rollback) = self.save_document(&change.after, change.before.source()) {
+            if let Err(rollback) = self.save_document_locked(&change.after, change.before.source())
+            {
                 failures.push(format!("{}: {rollback:#}", change.before.id()));
             }
         }
-        if retain || !failures.is_empty() {
-            bail!(
-                "{error:#}; private plaintext recovery record retained; inspect affected files: {}",
-                failures.join("; ")
+        let cleanup = if retain || !failures.is_empty() {
+            Ok(())
+        } else {
+            self.abort_document_transaction(journal)
+        };
+        if retain || !failures.is_empty() || cleanup.is_err() {
+            let mut failure = OperationError::new(
+                ErrorCode::PartialCompletion,
+                format!(
+                    "{error:#}; private plaintext recovery record retained; inspect affected files: {}",
+                    failures.join("; ")
+                ),
             );
+            failure.details = serde_json::json!({"published": !failures.is_empty(),
+                "recovery_required": true, "rollback_failures": failures,
+                "cleanup_failure": cleanup.err().map(|error| format!("{error:#}")),
+                "paths": changes.iter().map(|change| change.after.id()).collect::<Vec<_>>()});
+            return Err(anyhow::Error::new(failure).context(error));
         }
-        self.abort_document_transaction(journal)?;
+        if crate::operation::error_code(&error) == ErrorCode::PartialCompletion {
+            let mut failure = OperationError::new(
+                ErrorCode::PartialCompletion,
+                "Property transaction aborted; completed writes rolled back",
+            );
+            failure.details = serde_json::json!({"published": false, "rolled_back": true});
+            return Err(anyhow::Error::new(failure).context(error));
+        }
         Err(error.context("document transaction aborted; completed writes rolled back"))
     }
 
@@ -388,6 +442,16 @@ impl Storage {
             Err(error) if recovery_busy(&error) => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
+        self.recover_documents_locked()
+    }
+
+    /// Unlike TUI startup, an explicit recovery command reports a busy lease.
+    pub fn recover_documents_explicit(&self) -> Result<Vec<String>> {
+        let _lease = self.recovery_guard(true)?;
+        self.recover_documents_locked()
+    }
+
+    fn recover_documents_locked(&self) -> Result<Vec<String>> {
         let directory = self.document_recovery_dir(false)?;
         if !directory.exists() {
             return Ok(Vec::new());
@@ -491,6 +555,42 @@ mod tests {
         };
         (dir, storage)
     }
+    #[test]
+    fn rollback_reports_publication_truthfully_and_preserves_external_conflicts() -> Result<()> {
+        for conflict in [false, true] {
+            let (vault, storage) = vault();
+            std::fs::write(vault.path().join("a.md"), "original")?;
+            let before = storage.load_document("a.md")?;
+            let _guard = storage.write_guard()?;
+            let journal =
+                storage.begin_document_transaction(&[(before.clone(), "updated".into())])?;
+            let after = storage.save_document_locked(&before, "updated")?;
+            if conflict {
+                std::fs::write(vault.path().join("a.md"), "external")?;
+            }
+            let mut error =
+                OperationError::new(ErrorCode::PartialCompletion, "directory sync failed");
+            error.details = serde_json::json!({"published": true});
+            let error = storage
+                .abort_document_changes(
+                    vec![DocumentChange { before, after }],
+                    journal,
+                    error.into(),
+                    false,
+                )
+                .unwrap_err();
+            let failure = error.downcast_ref::<OperationError>().unwrap();
+            assert_eq!(failure.code, ErrorCode::PartialCompletion);
+            assert_eq!(failure.details["published"], conflict);
+            assert_eq!(storage.pending_document_recovery()?, conflict);
+            assert_eq!(
+                storage.load_document("a.md")?.source(),
+                if conflict { "external" } else { "original" }
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn interrupted_bulk_recovers_exact_public_bytes_from_private_record() {
         let (dir, storage) = vault();

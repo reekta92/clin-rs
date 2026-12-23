@@ -154,15 +154,13 @@ impl Location {
             Place::Notes => Prepared::Notes,
             Place::Note(id) => Prepared::Note(id.clone(), app.storage.load_note(id)?),
             Place::PublicSource(id) => Prepared::Public(app.storage.load_document(id)?),
-            Place::Template(path) => {
-                if crate::templates::is_folder_template_config(path) {
-                    app.storage.check_folder_template_config_path(path)?;
-                }
-                Prepared::Template(
-                    path.clone(),
-                    std::fs::read_to_string(path).context("failed to reopen template")?,
-                )
-            }
+            Place::Template(path) => Prepared::Template(
+                path.clone(),
+                app.storage
+                    .load_template_document(path)?
+                    .source()
+                    .to_owned(),
+            ),
             Place::Graph => {
                 ensure!(
                     app.config.features.graph_view.is_enabled(),

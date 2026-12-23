@@ -14,7 +14,7 @@ fn fixture() -> (crate::config::ConfigTestGuard, tempfile::TempDir, App) {
         data_dir: root.path().join("vault"),
         notes_dir: root.path().join("vault"),
         config_dir: root.path().join("config"),
-        templates_dir: root.path().join("templates"),
+        templates_dir: root.path().join("vault/.clin/templates"),
         skip_dir_patterns: Vec::new(),
         frontmatter_policy: crate::frontmatter::WritePolicy::default(),
     };

@@ -64,6 +64,30 @@ fn keybinds_follow_the_active_configuration_directory() -> Result<()> {
 }
 
 #[test]
+fn legacy_keybinding_migration_keeps_its_original_source() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    fs::create_dir_all(&storage.config_dir)?;
+    let legacy = storage.config_dir.join("keybinds.toml");
+    let source = "# retained legacy source\n[list]\nquit = ['Ctrl+q']\n";
+    fs::write(&legacy, source)?;
+    let (keybinds, warnings) =
+        storage.load_keybinds_with_preset(crate::config::KeybindPreset::Default);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        keybinds.to_toml().list[&crate::keybinds::ListAction::Quit],
+        ["Ctrl+q"]
+    );
+    assert_eq!(fs::read_to_string(legacy)?, source);
+    assert!(
+        storage
+            .keybinds_path_for_preset(crate::config::KeybindPreset::Default)
+            .is_file()
+    );
+    Ok(())
+}
+
+#[test]
 fn attachment_paths_stay_in_the_public_vault() -> Result<()> {
     let root = tempfile::tempdir()?;
     let outside = tempfile::tempdir()?;
@@ -102,6 +126,51 @@ fn attachment_paths_stay_in_the_public_vault() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn scoped_scans_keep_vault_relative_ids_under_an_aliased_root() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let vault = dir.path().join("vault");
+    fs::create_dir_all(vault.join("attachments"))?;
+    fs::write(vault.join("attachments/photo.png"), "image")?;
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(vault, &alias)?;
+    let scan = fixture(&alias).scan_public_folder("attachments")?;
+    assert_eq!(scan.files.len(), 1);
+    assert_eq!(scan.files[0].id, "attachments/photo.png");
+    Ok(())
+}
+
+#[test]
+fn attachment_publication_shares_the_writer_and_preflights_missing_sources() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    assert!(
+        storage
+            .import_attachment(&root.path().join("missing"), "absent")
+            .is_err()
+    );
+    assert!(!root.path().join("absent").exists());
+    assert!(storage.import_attachment(root.path(), "absent").is_err());
+    assert!(!root.path().join("absent").exists());
+    let source = root.path().join("input.bin");
+    fs::write(&source, [0, 255, 1])?;
+    let writer = storage.saved_data_writer()?;
+    let error = storage
+        .import_attachment(&source, "attachments")
+        .unwrap_err();
+    assert_eq!(crate::operation::error_code(&error), ErrorCode::Busy);
+    let id = writer.import_attachment(&source, "attachments")?;
+    assert_eq!(
+        fs::read(storage.resolve_attachment(&id).unwrap())?,
+        [0, 255, 1]
+    );
+    assert_eq!(storage.scan_public_folder("attachments")?.files.len(), 1);
+    assert_eq!(storage.scan_public_folder("absent")?.files.len(), 0);
+    assert!(!root.path().join("absent").exists());
+    Ok(())
+}
+
 #[test]
 fn stale_subnote_edits_cannot_replace_another_windows_save() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -126,6 +195,106 @@ fn stale_subnote_edits_cannot_replace_another_windows_save() -> Result<()> {
     );
     assert_eq!(storage.get_subnotes("note.md")?, first);
     storage.replace_subnotes("other.md", &[], &second)?;
+    Ok(())
+}
+
+#[test]
+fn guarded_subnote_writes_preserve_opaque_records_and_skip_identical_saves() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    let opaque = vec![0, 255, 7, 123];
+    let db = HashMap::from([(
+        "legacy.clin".into(),
+        SubNotePayload::LegacyEncrypted(opaque.clone()),
+    )]);
+    storage.save_subnotes_db(&db)?;
+    let child = SubNote {
+        id: "existing-string-id".into(),
+        title: "Child".into(),
+        content: "body".into(),
+        updated_at: 1,
+    };
+    let writer = storage.saved_data_writer()?;
+    writer.replace_subnotes("parent.md", &[], std::slice::from_ref(&child))?;
+    assert!(storage.write_guard().is_err());
+    drop(writer);
+    let path = storage.subnotes_db_path();
+    let bytes = fs::read(&path)?;
+    let modified = fs::metadata(&path)?.modified()?;
+    storage.replace_subnotes("parent.md", &[], std::slice::from_ref(&child))?;
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(fs::metadata(&path)?.modified()?, modified);
+    let error = storage.replace_subnotes("parent.md", &[], &[]).unwrap_err();
+    assert_eq!(
+        crate::operation::error_code(&error),
+        ErrorCode::StaleRevision
+    );
+    let error = storage.get_subnotes("legacy.clin").unwrap_err();
+    assert_eq!(crate::operation::error_code(&error), ErrorCode::Unsupported);
+    assert!(matches!(storage.load_subnotes_db()?.get("legacy.clin"),
+        Some(SubNotePayload::LegacyEncrypted(bytes)) if bytes == &opaque));
+    assert_eq!(storage.scan_subnotes()?.unsupported_parents, 1);
+    Ok(())
+}
+
+#[test]
+fn subnote_revisions_cover_parent_order_ids_title_content_and_timestamps() -> Result<()> {
+    let child = SubNote {
+        id: "non-uuid-id".into(),
+        title: "Title".into(),
+        content: "Body\r\n".into(),
+        updated_at: 1,
+    };
+    let revision = subnotes_revision("a.md", std::slice::from_ref(&child))?;
+    assert_ne!(
+        revision,
+        subnotes_revision("b.md", std::slice::from_ref(&child))?
+    );
+    for field in 0..4 {
+        let mut changed = child.clone();
+        match field {
+            0 => changed.id.push('x'),
+            1 => changed.title.push('x'),
+            2 => changed.content.push('x'),
+            _ => changed.updated_at += 1,
+        }
+        assert_ne!(revision, subnotes_revision("a.md", &[changed])?);
+    }
+    let mut other = child.clone();
+    other.id = "other".into();
+    assert_ne!(
+        subnotes_revision("a.md", &[child.clone(), other.clone()])?,
+        subnotes_revision("a.md", &[other, child])?
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn subnotes_reads_and_writes_reject_symlinks_without_initializing_private_data() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let mut storage = fixture(root.path());
+    assert_eq!(storage.get_subnotes("parent.md")?, Vec::<SubNote>::new());
+    assert!(!root.path().join(".clin").exists());
+    fs::write(outside.path().join("subnotes.bin"), b"retain")?;
+    symlink(outside.path(), root.path().join(".clin"))?;
+    assert!(storage.get_subnotes("parent.md").is_err());
+    assert!(storage.get_all_subnotes().is_err());
+    assert!(storage.set_subnotes("parent.md", &[]).is_err());
+    fs::remove_file(root.path().join(".clin"))?;
+    fs::create_dir(root.path().join(".clin"))?;
+    symlink(
+        outside.path().join("subnotes.bin"),
+        storage.subnotes_db_path(),
+    )?;
+    assert!(storage.get_subnotes("parent.md").is_err());
+    assert!(storage.set_subnotes("parent.md", &[]).is_err());
+    assert_eq!(fs::read(outside.path().join("subnotes.bin"))?, b"retain");
+    fs::remove_file(storage.subnotes_db_path())?;
+    fs::create_dir(storage.subnotes_db_path())?;
+    assert!(storage.get_subnotes("parent.md").is_err());
     Ok(())
 }
 
@@ -240,6 +409,82 @@ fn folder_moves_preserve_subnotes_and_reject_record_collisions() -> Result<()> {
         "body"
     );
     assert!(storage.rename_folder("new", "new/child").is_err());
+    Ok(())
+}
+
+#[test]
+fn exact_folder_copies_preserve_subnotes_and_preflight_record_collisions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut storage = fixture(root.path());
+    fs::create_dir_all(root.path().join("original/nested"))?;
+    fs::write(root.path().join("original/nested/a.md"), "body")?;
+    let children = vec![SubNote {
+        id: "child".into(),
+        title: "Child".into(),
+        content: "keep".into(),
+        updated_at: 1,
+    }];
+    storage.set_subnotes("original/nested/a.md", &children)?;
+    storage.set_subnotes("copy/nested/a.md", &children)?;
+    assert!(storage.copy_folder_to("original", "copy").is_err());
+    assert!(!root.path().join("copy").exists());
+    storage.set_subnotes("copy/nested/a.md", &[])?;
+    storage
+        .saved_data_writer()?
+        .copy_folder_to("original", "copy")?;
+    assert_eq!(storage.get_subnotes("original/nested/a.md")?, children);
+    assert_eq!(storage.get_subnotes("copy/nested/a.md")?, children);
+    assert_eq!(fs::read(root.path().join("copy/nested/a.md"))?, b"body");
+    assert!(storage.copy_folder_to("original", "copy").is_err());
+    assert!(
+        storage
+            .copy_folder_to("original", "original/inside")
+            .is_err()
+    );
+    storage.duplicate_folder("original", "")?;
+    assert_eq!(
+        storage.get_subnotes("original (Copy)/nested/a.md")?,
+        children
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_copy_retains_private_permissions_and_moves_reject_readonly_descendants() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let storage = fixture(root.path());
+    fs::create_dir_all(root.path().join("source/nested"))?;
+    fs::write(root.path().join("source/nested/a.md"), "body")?;
+    fs::set_permissions(
+        root.path().join("source"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(
+        root.path().join("source/nested"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    fs::set_permissions(
+        root.path().join("source/nested/a.md"),
+        fs::Permissions::from_mode(0o400),
+    )?;
+    assert!(storage.rename_folder("source", "moved").is_err());
+    assert!(storage.trash_folder("source").is_err());
+    storage.copy_folder_to("source", "copy")?;
+    for path in ["copy", "copy/nested"] {
+        assert_eq!(
+            fs::metadata(root.path().join(path))?.permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert_eq!(
+        fs::metadata(root.path().join("copy/nested/a.md"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
     Ok(())
 }
 

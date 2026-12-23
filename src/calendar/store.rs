@@ -1,5 +1,6 @@
 //! Per-vault events. Note associations live in note properties so renames retain them.
 use super::ical::{self, Occurrence};
+use crate::operation::{ErrorCode, OperationError};
 use crate::storage::Storage;
 use anyhow::{Context, Result, ensure};
 use jiff::civil::Date;
@@ -15,7 +16,7 @@ use std::{
 const STORE_LIMIT: usize = 64 * 1024 * 1024;
 pub const NOTE_PROPERTY: &str = "calendar-events";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
     pub account: String,
     pub url: String,
@@ -23,19 +24,19 @@ pub struct Collection {
     pub writable: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remote {
     pub href: String,
     pub etag: String,
     pub source: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     pub remote: Option<Remote>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resource {
     pub id: String,
     pub source: String,
@@ -60,9 +61,13 @@ impl Resource {
     pub fn dirty(&self) -> bool {
         self.deleted || self.remote.as_ref().is_none_or(|r| r.source != self.source)
     }
+
+    pub(crate) fn recurring(&self) -> Result<bool> {
+        ical::recurring(&self.source)
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Data {
     pub version: u32,
     pub resources: Vec<Resource>,
@@ -79,12 +84,235 @@ impl Default for Data {
     }
 }
 
+impl Data {
+    pub(crate) fn import_events(
+        &mut self,
+        sources: Vec<String>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<String>> {
+        let mut known = BTreeMap::new();
+        for resource in self
+            .resources
+            .iter()
+            .filter(|resource| !resource.deleted && resource.collection.is_none())
+        {
+            ensure!(
+                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                OperationError::new(ErrorCode::Interrupted, "Calendar import cancelled")
+            );
+            let document = ical::parse(&resource.source)?;
+            ensure!(
+                known
+                    .insert(ical::uid(&document)?, ical::render(&document)?)
+                    .is_none(),
+                OperationError::new(
+                    ErrorCode::AmbiguousTarget,
+                    "Local calendar contains duplicate event UIDs"
+                )
+            );
+        }
+        let mut additions = Vec::new();
+        for source in sources {
+            ensure!(
+                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                OperationError::new(ErrorCode::Interrupted, "Calendar import cancelled")
+            );
+            let document = ical::parse(&source)?;
+            let uid = ical::uid(&document)?;
+            let source = ical::render(&document)?;
+            if let Some(existing) = known.get(&uid) {
+                ensure!(
+                    *existing == source,
+                    OperationError::new(
+                        ErrorCode::StaleRevision,
+                        format!(
+                            "Event UID {uid} already exists with different content; existing event retained"
+                        )
+                    )
+                );
+                continue;
+            }
+            known.insert(uid, source.clone());
+            additions.push(Resource::new(source, None));
+        }
+        let ids = additions
+            .iter()
+            .map(|resource| resource.id.clone())
+            .collect();
+        self.resources.extend(additions);
+        Ok(ids)
+    }
+
+    pub(crate) fn export_events(
+        &self,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(String, usize)> {
+        ensure!(
+            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            OperationError::new(ErrorCode::Interrupted, "Calendar export cancelled")
+        );
+        ical::export(
+            self.resources
+                .iter()
+                .filter(|r| !r.deleted)
+                .map(|r| r.source.as_str()),
+            cancelled,
+        )
+    }
+
+    pub(crate) fn resource(&self, id: &str) -> Result<&Resource> {
+        self.resources
+            .iter()
+            .find(|resource| resource.id == id)
+            .ok_or_else(|| {
+                OperationError::new(ErrorCode::NotFound, "Event no longer exists").into()
+            })
+    }
+
+    fn writable_collection(
+        &self,
+        url: Option<&str>,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        if let Some(url) = url {
+            ensure!(
+                self.collections
+                    .iter()
+                    .any(|collection| collection.url == url
+                        && collection.writable
+                        && accounts
+                            .iter()
+                            .any(|account| account.url == collection.account)),
+                OperationError::new(
+                    ErrorCode::PermissionDenied,
+                    "Calendar is read-only or no longer configured"
+                )
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn editable(
+        &self,
+        resource: &Resource,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        ensure!(
+            resource.conflict.is_none(),
+            OperationError::new(
+                ErrorCode::StaleRevision,
+                "Resolve this event's sync conflict first (c)"
+            )
+        );
+        self.writable_collection(resource.collection.as_deref(), accounts)
+    }
+
+    pub(crate) fn create_event(
+        &mut self,
+        draft: &ical::Draft,
+        collection: Option<String>,
+        accounts: &[super::dav::Account],
+    ) -> Result<String> {
+        self.writable_collection(collection.as_deref(), accounts)?;
+        let resource = Resource::new(draft.build(None)?, collection);
+        let id = resource.id.clone();
+        self.resources.push(resource);
+        Ok(id)
+    }
+
+    pub(crate) fn update_event(
+        &mut self,
+        id: &str,
+        draft: &ical::Draft,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        let resource = self.resource(id)?;
+        self.editable(resource, accounts)?;
+        ensure!(
+            !resource.deleted,
+            OperationError::new(ErrorCode::InvalidInput, "Event is pending deletion")
+        );
+        if ical::Draft::from_source(&resource.source)? == *draft {
+            return Ok(());
+        }
+        let source = draft.build(Some(&resource.source))?;
+        self.resources
+            .iter_mut()
+            .find(|resource| resource.id == id)
+            .expect("event checked")
+            .source = source;
+        Ok(())
+    }
+
+    pub(crate) fn delete_event(
+        &mut self,
+        id: &str,
+        accounts: &[super::dav::Account],
+    ) -> Result<()> {
+        let resource = self.resource(id)?;
+        self.editable(resource, accounts)?;
+        if resource.remote.is_some() {
+            self.resources
+                .iter_mut()
+                .find(|resource| resource.id == id)
+                .expect("event checked")
+                .deleted = true;
+        } else {
+            self.resources.retain(|resource| resource.id != id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_conflict(&mut self, id: &str, keep_local: bool) -> Result<()> {
+        let resource = self
+            .resources
+            .iter_mut()
+            .find(|resource| resource.id == id)
+            .ok_or_else(|| OperationError::new(ErrorCode::NotFound, "Event no longer exists"))?;
+        if !keep_local
+            && let Some(remote) = resource
+                .conflict
+                .as_ref()
+                .and_then(|conflict| conflict.remote.as_ref())
+        {
+            ical::uid(&ical::parse(&remote.source)?)?;
+        }
+        let conflict = resource.conflict.take().ok_or_else(|| {
+            OperationError::new(ErrorCode::InvalidInput, "No conflict for this event")
+        })?;
+        if keep_local {
+            resource.remote = conflict.remote;
+            if resource.deleted && resource.remote.is_none() {
+                self.resources.retain(|resource| resource.id != id);
+            }
+        } else if let Some(remote) = conflict.remote {
+            resource.source.clone_from(&remote.source);
+            resource.remote = Some(remote);
+            resource.deleted = false;
+        } else {
+            self.resources.retain(|resource| resource.id != id);
+        }
+        Ok(())
+    }
+}
+
 pub struct Store {
     pub data: Arc<Data>,
     baseline: Option<Vec<u8>>,
 }
 
 fn read_store(storage: &Storage) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(storage.data_dir.join(".clin")) {
+        Ok(metadata) => ensure!(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                "Calendar support directory must be a real directory",
+            )
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
     let path = storage.data_dir.join(".clin/calendar.json");
     match fs::symlink_metadata(&path) {
         Ok(metadata) => ensure!(
@@ -103,6 +331,25 @@ fn read_store(storage: &Storage) -> Result<Option<Vec<u8>>> {
 }
 
 impl Store {
+    pub(crate) fn source_revision(&self) -> String {
+        crate::storage::documents::source_revision(self.baseline.as_deref().unwrap_or_default())
+    }
+
+    pub(crate) fn check_revision(&self, expected: &str) -> Result<()> {
+        crate::storage::documents::check_source_revision(&self.source_revision(), expected)
+    }
+
+    pub(crate) fn check_current(&self, storage: &Storage) -> Result<()> {
+        ensure!(
+            read_store(storage)? == self.baseline,
+            OperationError::new(
+                ErrorCode::StaleRevision,
+                "Calendar changed on disk; reload before saving"
+            )
+        );
+        Ok(())
+    }
+
     pub fn load(storage: &Storage) -> Result<Self> {
         let baseline = read_store(storage)?;
         let data: Data = baseline
@@ -113,7 +360,10 @@ impl Store {
             .unwrap_or_default();
         ensure!(
             data.version == 1,
-            "Unsupported calendar store version; original retained"
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::Unsupported,
+                "Unsupported calendar store version; original retained",
+            )
         );
         let mut ids = std::collections::HashSet::new();
         for r in &data.resources {
@@ -131,20 +381,28 @@ impl Store {
 
     /// Caller holds calendar_guard through read/modify/write, including a sync's network requests.
     pub fn save_locked(&mut self, storage: &Storage, data: Data) -> Result<()> {
-        ensure!(
-            read_store(storage)? == self.baseline,
-            "Calendar changed on disk; reload before saving"
-        );
+        self.check_current(storage)?;
+        if data == *self.data {
+            return Ok(());
+        }
         let bytes = serde_json::to_vec_pretty(&data)?;
         ensure!(bytes.len() <= STORE_LIMIT, "Calendar store exceeds 64 MiB");
-        crate::fsutil::atomic_write_with_mode(
+        let publication = crate::fsutil::atomic_write_with_mode(
             &storage.data_dir.join(".clin/calendar.json"),
             &bytes,
             0o600,
-        )?;
-        self.data = Arc::new(data);
-        self.baseline = Some(bytes);
-        Ok(())
+        );
+        if publication.is_ok()
+            || publication.as_ref().err().is_some_and(|error| {
+                error.downcast_ref::<OperationError>().is_some_and(|error| {
+                    error.code == ErrorCode::PartialCompletion && error.details["published"] == true
+                })
+            })
+        {
+            self.data = Arc::new(data);
+            self.baseline = Some(bytes);
+        }
+        publication
     }
 }
 
@@ -211,17 +469,21 @@ impl Service {
         storage: &Storage,
         edit: impl FnOnce(&mut Data) -> Result<T>,
     ) -> Result<T> {
-        ensure!(!self.busy(), "Calendar sync in progress");
+        ensure!(
+            !self.busy(),
+            OperationError::new(ErrorCode::Busy, "Calendar sync in progress")
+        );
         self.ensure_loaded(storage)?;
         let _guard = storage.calendar_guard()?;
         let store = self.store.as_mut().expect("calendar loaded");
         let mut data = (*store.data).clone();
         let result = edit(&mut data)?;
-        store.save_locked(storage, data)?;
+        let publication = store.save_locked(storage, data);
         self.cache = None;
         self.revision = self.revision.wrapping_add(1);
         self.event_job = None;
         self.event_error = None;
+        publication?;
         Ok(result)
     }
 
@@ -324,50 +586,20 @@ impl Service {
     }
 
     pub fn import(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
-        let mut source = String::new();
-        fs::File::open(path)?
-            .take((ical::MAX_BYTES + 1) as u64)
-            .read_to_string(&mut source)?;
-        let resources = ical::split_import(&source)?;
-        // Validate every series before committing any of the import.
-        for source in &resources {
-            ical::Draft::from_source(source)?;
-            let date = jiff::Zoned::now().date();
-            ical::occurrences(
-                source,
-                "import",
-                date,
-                date.tomorrow().context("Date out of range")?,
-            )?;
-        }
+        let source = crate::storage::documents::read_bounded_text(path, ical::MAX_BYTES)?;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let resources = ical::prepare_import(&source, &cancelled)?;
         self.update(storage, |data| {
-            let mut count = 0;
-            for source in resources {
-                let uid = ical::uid(&ical::parse(&source)?)?;
-                if let Some(existing) = data.resources.iter().find(|r| !r.deleted && r.collection.is_none() && ical::parse(&r.source).and_then(|d| ical::uid(&d)).is_ok_and(|id| id == uid)) {
-                    ensure!(ical::parse(&existing.source)?.to_string() == source, "Event UID {uid} already exists with different content; existing event retained");
-                    continue;
-                }
-                data.resources.push(Resource::new(source, None));
-                count += 1;
-            }
-            Ok(count)
+            data.import_events(resources, &cancelled)
+                .map(|ids| ids.len())
         })
     }
 
     pub fn export(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
         self.ensure_loaded(storage)?;
-        let (source, count) = ical::export(
-            self.data()
-                .resources
-                .iter()
-                .filter(|record| !record.deleted)
-                .map(|record| record.source.as_str()),
-        )?;
-        ensure!(
-            source.len() <= ical::MAX_BYTES,
-            "Export exceeds 16 MiB; existing file retained"
-        );
+        let (source, count) = self
+            .data()
+            .export_events(&std::sync::atomic::AtomicBool::new(false))?;
         crate::fsutil::atomic_create(path, source.as_bytes())
             .context("Export requires a new file path; existing files are never overwritten")?;
         Ok(count)
@@ -413,7 +645,7 @@ impl Service {
     }
 }
 
-fn expand_events(
+pub(crate) fn expand_events(
     data: &Data,
     from: Date,
     until: Date,
@@ -426,7 +658,17 @@ fn expand_events(
             anyhow::bail!("Calendar rendering cancelled");
         }
         match ical::occurrences(&resource.source, &resource.id, from, until) {
-            Ok(items) => events.extend(items),
+            Ok(items) => {
+                let remaining = 10_000_usize.saturating_sub(events.len());
+                if items.len() > remaining {
+                    events.extend(items.into_iter().take(remaining));
+                    warnings.push(
+                        "Calendar occurrence total exceeded 10000; narrow the date range".into(),
+                    );
+                    break;
+                }
+                events.extend(items);
+            }
             Err(error) => warnings.push(format!(
                 "{}: {error:#} (source retained; export available)",
                 resource.id
@@ -473,9 +715,29 @@ pub(crate) fn note_links_cancelled(
 }
 
 pub fn toggle_note_link(storage: &Storage, note: &str, resource: &str) -> Result<()> {
+    edit_note_link(storage, note, resource, None)
+}
+
+pub fn set_note_link(storage: &Storage, note: &str, resource: &str, linked: bool) -> Result<()> {
+    edit_note_link(storage, note, resource, Some(linked))
+}
+
+fn edit_note_link(
+    storage: &Storage,
+    note: &str,
+    resource: &str,
+    linked: Option<bool>,
+) -> Result<()> {
     let baseline = storage.load_document(note)?;
-    let parsed = crate::frontmatter::properties::PropertyDocument::parse(baseline.source())?;
-    let mut ids = match parsed.properties.get(NOTE_PROPERTY) {
+    let ids = note_link_ids(baseline.source())?;
+    let linked = linked.unwrap_or_else(|| !ids.iter().any(|id| id == resource));
+    storage.save_properties(&baseline, &note_link_changes(ids, resource, linked))?;
+    Ok(())
+}
+
+pub(crate) fn note_link_ids(source: &str) -> Result<Vec<String>> {
+    let parsed = crate::frontmatter::properties::PropertyDocument::parse(source)?;
+    let ids = match parsed.properties.get(NOTE_PROPERTY) {
         None => Vec::new(),
         Some(value) => value
             .as_sequence()
@@ -486,17 +748,31 @@ pub fn toggle_note_link(storage: &Storage, note: &str, resource: &str) -> Result
         ids.iter().all(|v| v.as_str().is_some()),
         "calendar-events must contain strings"
     );
-    if ids.iter().any(|v| v.as_str() == Some(resource)) {
-        ids.retain(|v| v.as_str() != Some(resource));
-    } else {
-        ids.push(serde_yaml_ng::Value::String(resource.into()));
+    Ok(ids
+        .into_iter()
+        .map(|id| id.as_str().expect("string checked").to_owned())
+        .collect())
+}
+
+pub(crate) fn note_link_changes(
+    mut ids: Vec<String>,
+    resource: &str,
+    linked: bool,
+) -> Vec<(String, Option<serde_yaml_ng::Value>)> {
+    if ids.iter().any(|id| id == resource) == linked {
+        return Vec::new();
     }
-    storage.save_properties(
-        &baseline,
-        &[(
-            NOTE_PROPERTY.into(),
-            (!ids.is_empty()).then_some(serde_yaml_ng::Value::Sequence(ids)),
-        )],
-    )?;
-    Ok(())
+    if linked {
+        ids.push(resource.to_owned());
+    } else {
+        ids.retain(|id| id != resource);
+    }
+    vec![(
+        NOTE_PROPERTY.into(),
+        (!ids.is_empty()).then(|| {
+            serde_yaml_ng::Value::Sequence(
+                ids.into_iter().map(serde_yaml_ng::Value::String).collect(),
+            )
+        }),
+    )]
 }

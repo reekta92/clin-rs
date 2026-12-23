@@ -2,6 +2,24 @@
 
 Overview of clin-rs system architecture — view state machine, event loop, rendering pipeline, data flow, and threading model.
 
+## Command execution
+
+Argument definitions live in `src/cli.rs`; `src/cli/execute.rs` dispatches them before terminal initialization. Core note commands use an explicit `CommandContext`, strict non-writing config reads, and `Storage::open_existing`, without constructing `App` or starting UI workers. Terminal panic restoration and the exit watchdog start only when a TUI session runs.
+
+Document snapshots expose exact-byte SHA-256 revisions. `SavedDataWriter` acquires recovery coordination before document write coordination, then checks pending recovery while the write lock is held. It shares the same validated storage publication paths as TUI saves. CLI output and typed error mapping are owned by `src/cli/output.rs` and `src/operation.rs`. See [CLI automation](CLI.md) for command contracts, platform limits, and migration examples.
+
+Subnotes remain owned by `Storage` in the private, bounded binary database. Headless commands reuse guarded parent-collection replacement and shared text matching. Collection revisions include the parent identity and its complete ordered subnotes; unrelated parents can change without invalidating them. Ordinary no-op saves preserve database bytes, while opaque legacy payloads remain untouched and excluded from public search output. Discovery reports skipped unsupported or unavailable data instead of claiming complete results.
+
+`todo::document` owns lossless `todo.txt` line edits and reuses `markdown::todotxt` parsing. CLI task targets combine a physical line number and whole-file revision. Publication uses ordinary document snapshots and `SavedDataWriter`; the existing TUI widget keeps its display filter. Shared output handling retains committed result details when publication succeeds but durability finalization fails.
+
+`goals::record_saved_note` owns successful note-body accounting for TUI autosaves/external edits, CLI content writes, and task mutations. It merges positive word deltas and qualified note identities into strict local-state updates; cached UI totals cannot overwrite another session's progress. Unchanged bodies and disabled goals do not write state. Accounting failures are ancillary to the committed document, and headless local-state writes report a busy lock without waiting indefinitely.
+
+Attachment imports share `Storage`'s native document writer and permission-preserving, non-overwriting streamed copy. `SavedDataWriter` adds recovery gating for headless publication. Attachment discovery reuses the public vault scanner with a validated folder root, so unrelated vault branches are not scanned or reported as attachment errors.
+
+Import conversion remains owned by `actions::import`, shared by the TUI worker and headless file/URL/clipboard commands. Native formats reuse the text, CSV, and JSON readers; other formats use the bounded converter runner. CLI orchestration preflights its exact destination, releases the writer lease during conversion, and delegates publication to the ordinary note handlers with the opened storage and captured append revision. SIGINT sets the conversion cancellation flag; the runner reaps converter processes. Shared HTTP failures expose typed cancellation, timeout, and size-limit causes.
+
+Headless Bases commands reuse `BaseDocument`, public metadata, `Query`, and the existing export formatter directly. Native and CLI authoring share lossless mutations and configuration validation. CLI property batches supply explicit paths and revisions to `bases::edits::prepare` and `commit_saved`; the saved-data writer adds recovery gating. Native Bases transactions, undo/redo, and group assignments now hold the document write lock across the complete journaled batch and any rollback. Shared publication avoids recursive lock acquisition and reports retained recovery records or successful rollback explicitly.
+
 ---
 
 ## View State Machine
@@ -62,6 +80,14 @@ Adding a `ViewMode` requires an exhaustive hint choice in `ui::footer`; drawing 
 
 `calendar::view` owns the Calendar overlay and Notes mini-month; `calendar::ical` owns RFC 5545 parsing, recurrence, and schedule edits. `calendar::store` owns per-vault atomic event storage, stale-write checks, and note associations through guarded frontmatter writes. `calendar::dav` owns RFC 4791 discovery and conditional synchronization. A manual sync runs on a worker with a captured vault storage handle and a separate calendar lock; main/editor loops poll completion without blocking note editing. Calendar navigation reuses the shared save/departure and history paths. See [Calendar](CALENDAR.md) for protocol and recurrence limits.
 
+Headless Calendar inspection reads the existing store directly and shares occurrence expansion with the TUI. Date queries use half-open ranges, retain actual UTC instants alongside local display times, and cap aggregate expansion at 10,000 occurrences with visible partial-result warnings. Note association discovery uses public metadata. Calendar revisions hash exact saved store bytes; inspection never initializes private storage or contacts CalDAV.
+
+`calendar::store::Data` owns event creation, guarded series edits/deletion, collection permissions, and conflict choices. TUI forms and headless mutations call those methods. CLI mutations hold recovery/document coordination before Calendar coordination and check the whole-store revision before editing; publication rechecks exact store bytes. Unchanged data preserves its original representation. The store adopts successfully published state even if durability finalization fails, while CLI output and TUI form identity retain the committed outcome.
+
+Native and headless iCalendar transfer share bounded series preparation, atomic batch UID checks, and component/timezone export formatting. Note-link toggles and explicit setters share the Calendar property parser and changes; guarded Markdown storage owns lossless source generation and type validation. Event forms use an idempotent add so retrying a saved association cannot toggle it off.
+
+`calendar::dav::sync_with_progress` owns the shared pull/reconcile/conditional-write workflow. Its progress observes actual store checkpoints, including published bytes whose durability finalization failed, and survives dropping a cancelled network future. A pending remote-write marker stays uncertain until a definitive rejection or a saved checkpoint. Headless sync validates account selection and recovery before calling the shared cancellable HTTP runtime with a total deadline; it releases the document writer before networking and retains the Calendar lock. Transport retries and redirects are disabled. Cooperative reconciliation yields let the runtime check interruption and expiry before the next publication.
+
 ## Event Loop Structure
 
 ### Main Loop (`lib.rs` → `run_app()`)
@@ -69,10 +95,10 @@ Adding a `ViewMode` requires an exhaustive hint choice in `ui::footer`; drawing 
 ```
 main()
   └─ clap Cli::from_arg_matches() → Cli
-      ├─ no subcommand → session::bootstrap_app() → run_tui_session() → run_app()
+      ├─ no subcommand / tui → session::bootstrap_app() → run_tui_session() → run_app()
       ├─ --help / --version → clap output, exit
-      ├─ Command::Notes → list/new/open/cat/quick/search
-      │    └─ new opens TUI unless --body, --stdin, --no-tui, or non-terminal stdin is supplied
+      ├─ Command::Notes → explicit command context → guarded saved-data operation, exit
+      ├─ Command::Capabilities → implemented command registry, exit
       └─ Command::{Storage,Keybinds,Templates,Config,Cache} → operation, exit
 ```
 
@@ -377,7 +403,11 @@ src/
 
 ---
 
-Graph construction, physics, spatial indexing, viewport, and rendering live in [`graf`](https://github.com/reekta92/graf). Canvas schema, state, gestures, and rendering live in [`pinstar`](https://github.com/reekta92/pinstar). Drawing state, input, geometry, and rendering live in [`draw-rs`](https://github.com/reekta92/draw-rs). `Cargo.toml` declares dependency requirements and immutable Git revisions; `Cargo.lock` records exact packages. Clin adapters own host integration and guarded document saves. Outline remains local.
+Graph construction, physics, spatial indexing, viewport, and rendering live in [`graf`](https://github.com/reekta92/graf). Canvas schema, state, gestures, and rendering live in [`pinstar`](https://github.com/reekta92/pinstar). Drawing state, input, geometry, and rendering live in [`draw-rs`](https://github.com/reekta92/draw-rs). `Cargo.toml` declares registry version requirements; `Cargo.lock` records exact packages. Clin adapters own host integration and guarded document saves. Outline remains local.
+
+Headless graph commands read shared public-vault metadata and its path-based link resolver directly. They expose the complete saved relationship snapshot without constructing Graf's filtered, title-indexed UI graph or starting its workers. File paths identify nodes; unresolved link/embed records retain their original targets. Native metadata diagnostics determine partial-result completeness. Export publishes the full JSON snapshot through the existing atomic filesystem owner, independently of query pagination. Graph relationships remain ordinary saved note/link data.
+
+Pinstar’s save codec merges typed `.canvas` edits with the original source by stable IDs, retaining unmodeled root/node/edge fields through saves and history. Its host callback still owns vault validation and guarded publication. Draw's model validates finite document dimensions and element coordinates before serialization; failed saves retain both the saved file and the in-memory draft. Paired adapter tests exercise these guarantees through Clin's existing owners. The [Canvas](CLI_CANVAS.md) and [Draw](CLI_DRAW.md) commands use the published engines for saved-document and object edits.
 
 ## Threading Model
 
@@ -453,6 +483,10 @@ Palette top-level navigation in `app/views.rs` guards writes, saves active/suspe
 
 
 ## Persistence ownership
+
+`config::document` owns native configuration coordination, raw-source checks, comment-preserving field changes, and permission-preserving publication. Strict CLI reads never create locks or persist migrations. TUI configuration loads and saves wait for short configuration writes; headless writes report a busy lock. `ClinConfig::save(&mut self)` merges changes against its loaded baseline, rejects competing changes to the same field, then refreshes effective settings and its baseline. Explicit external config editing publishes a validated temporary source only if its captured disk source still matches.
+
+`templates::documents` owns managed template/variable paths, bounded source snapshots, stale-source checks, and permission-preserving publication. CLI mutations use the saved-data writer's recovery-before-document lease; TUI mutations use the existing document coordination boundary. Both reuse exact-source revisions. Template initialization preserves nonempty directories. External TUI edits publish validated temporary input against the original baseline and retain failed input. Folder inheritance and rendering remain in `templates::variables` and `Template`.
 
 A loaded `Note` carries an immutable raw-source `DocumentSnapshot`. Ordinary note saves reuse guarded public document storage for baseline validation, read-only checks, permission-preserving atomic publication, and native write coordination. New notes publish without replacing an existing file. Ordinary saves keep filenames stable.
 

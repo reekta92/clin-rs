@@ -105,7 +105,7 @@ See the [installation guide](docs/INSTALLATION.md) for platform commands, source
 ```sh
 clin                                         # Launch; first run opens setup
 clin --vault /path/to/vault                   # Open an existing vault
-clin notes quick "Meeting notes" "Standup"    # Save a note without opening the TUI
+clin notes create standup.md --body "Meeting notes"    # Save a note without opening the TUI
 ```
 
 With the default keybind preset:
@@ -124,7 +124,9 @@ Use [setup](docs/SETUP.md) to choose your layout, features, appearance, and keyb
 
 ## CLI commands
 
-Run `clin --help` or `clin notes --help` to discover commands. The [CLI guide](docs/CLI.md) covers note creation, shell input, templates, vault management, configuration, and cache commands.
+Run `clin` to open the TUI. For scripts, use `clin capabilities --json` to list commands and platform support. The [CLI guide](docs/CLI.md) covers saved notes, vaults, configuration, Bases, Calendar, Graph, Canvas, and Draw.
+
+**Upgrading scripts?** [Check the breaking changes](docs/CLI.md#migration-from-the-previous-cli). Use `notes create` instead of `notes new`, supply `--stdin` for piped text, and use the revision from `notes get` when replacing a note.
 
 ## Documentation
 

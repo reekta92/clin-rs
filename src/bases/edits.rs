@@ -1,5 +1,6 @@
 //! Guarded property transactions and bounded session undo. No note serialization or decryption.
 
+use crate::operation::{ErrorCode, OperationError};
 use crate::{
     frontmatter::properties::{PropertyDocument, edit_properties, parse_mapping},
     storage::{
@@ -111,7 +112,10 @@ pub fn prepare(
     let mut bytes = 0usize;
     for id in ids {
         if cancelled.load(Ordering::Relaxed) {
-            bail!("property edit cancelled");
+            bail!(OperationError::new(
+                ErrorCode::Interrupted,
+                "property edit cancelled"
+            ));
         }
         let file = metadata
             .file(id)
@@ -143,20 +147,45 @@ pub fn commit(
     changes: &[(String, Option<Value>)],
     cancelled: &AtomicBool,
 ) -> Result<Transaction> {
+    apply(
+        storage,
+        property_plans(storage, snapshots, changes)?,
+        cancelled,
+    )
+}
+
+pub(crate) fn commit_saved(
+    writer: &crate::storage::documents::SavedDataWriter<'_>,
+    snapshots: Vec<DocumentSnapshot>,
+    changes: &[(String, Option<Value>)],
+    cancelled: &AtomicBool,
+) -> Result<Transaction> {
+    let storage = writer.storage();
+    apply_locked(
+        storage,
+        property_plans(storage, snapshots, changes)?,
+        cancelled,
+    )
+}
+
+fn property_plans(
+    storage: &Storage,
+    snapshots: Vec<DocumentSnapshot>,
+    changes: &[(String, Option<Value>)],
+) -> Result<Vec<(DocumentSnapshot, String)>> {
     let types = storage.load_property_types()?;
     for (key, value) in changes {
         if let Some(value) = value {
             types.validate(key, value)?;
         }
     }
-    let plans = snapshots
+    snapshots
         .into_iter()
         .map(|snapshot| {
             let source = edit_properties(snapshot.source(), changes)?;
             Ok((snapshot, source))
         })
-        .collect::<Result<Vec<_>>>()?;
-    apply(storage, plans, cancelled)
+        .collect()
 }
 
 pub(super) fn retarget_group_links(
@@ -279,6 +308,15 @@ fn apply(
     plans: Vec<(DocumentSnapshot, String)>,
     cancelled: &AtomicBool,
 ) -> Result<Transaction> {
+    let _guard = storage.write_guard()?;
+    apply_locked(storage, plans, cancelled)
+}
+
+fn apply_locked(
+    storage: &Storage,
+    plans: Vec<(DocumentSnapshot, String)>,
+    cancelled: &AtomicBool,
+) -> Result<Transaction> {
     Ok(Transaction {
         changes: storage.apply_document_changes(plans, cancelled)?,
         moves: Vec::new(),
@@ -288,6 +326,48 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_bulk_edits_share_one_writer_and_preflight_all_targets() -> Result<()> {
+        let (vault, storage) = super::super::tests::vault();
+        for path in ["a.md", "b.md"] {
+            std::fs::write(vault.path().join(path), "---\nscore: 1\n---\nBody")?;
+        }
+        let cancelled = AtomicBool::new(false);
+        let metadata = storage.load_vault_metadata(&cancelled)?;
+        let snapshots = prepare(
+            &storage,
+            &metadata,
+            &["a.md".into(), "b.md".into()],
+            &cancelled,
+        )?;
+        let writer = storage.saved_data_writer()?;
+        let error = commit(&storage, snapshots.clone(), &[], &cancelled).unwrap_err();
+        assert_eq!(crate::operation::error_code(&error), ErrorCode::Busy);
+        let transaction = commit_saved(
+            &writer,
+            snapshots.clone(),
+            &[("score".into(), Some(Value::Number(2.into())))],
+            &cancelled,
+        )?;
+        assert_eq!(transaction.changes.len(), 2);
+        assert!(!storage.pending_document_recovery()?);
+        let error = commit_saved(
+            &writer,
+            snapshots,
+            &[("score".into(), Some(Value::Number(3.into())))],
+            &cancelled,
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::operation::error_code(&error),
+            ErrorCode::StaleRevision
+        );
+        for path in ["a.md", "b.md"] {
+            assert!(storage.load_document(path)?.source().contains("score: 2"));
+        }
+        Ok(())
+    }
     #[test]
     fn typed_bulk_edits_undo_redo_preserve_bodies_and_reject_stale_or_private_targets() {
         let (vault, storage) = super::super::tests::vault();

@@ -75,7 +75,7 @@ pub fn info(msg: &str) -> String {
     format!("{} {}", blue("•"), msg)
 }
 
-///   → <msg> — dim indented hint (e.g. "Run 'clin storage migrate'").
+///   → <msg> — dim indented hint (e.g. "Run 'clin maintenance inspect'").
 pub fn hint(msg: &str) -> String {
     format!("  {} {}", dim("→"), msg)
 }

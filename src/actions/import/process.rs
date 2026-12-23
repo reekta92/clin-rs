@@ -1,3 +1,4 @@
+use crate::operation::{ErrorCode, OperationError};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, File, OpenOptions},
@@ -17,12 +18,12 @@ unsafe extern "C" {
 
 struct RunningChild(Child);
 
-pub(super) struct ImportDirectory {
-    pub(super) path: PathBuf,
+pub(in crate::actions) struct ImportDirectory {
+    pub(in crate::actions) path: PathBuf,
 }
 
 impl ImportDirectory {
-    pub(super) fn new() -> Result<Self> {
+    pub(in crate::actions) fn new() -> Result<Self> {
         let path = std::env::temp_dir().join(format!("clin-import-{}", uuid::Uuid::new_v4()));
         #[cfg(unix)]
         {
@@ -81,18 +82,24 @@ fn read_output(path: &Path, limit: u64) -> Result<Vec<u8>> {
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
-        "import command output exceeds safety limit"
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            "import command output exceeds safety limit"
+        )
     );
     Ok(bytes)
 }
 
-pub(super) fn run(
+pub(in crate::actions) fn run(
     mut command: Command,
     input: Option<&Path>,
     cancelled: &AtomicBool,
     timeout: Duration,
 ) -> Result<Output> {
-    ensure!(!cancelled.load(Ordering::Relaxed), "Import cancelled");
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        OperationError::new(ErrorCode::Interrupted, "Import cancelled")
+    );
     let directory = ImportDirectory::new()?;
     let stdout = directory.path.join("stdout");
     let stderr = directory.path.join("stderr");
@@ -112,14 +119,23 @@ pub(super) fn run(
     drop(command);
     let deadline = Instant::now() + timeout;
     let status = loop {
-        ensure!(!cancelled.load(Ordering::Relaxed), "Import cancelled");
+        ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            OperationError::new(ErrorCode::Interrupted, "Import cancelled")
+        );
         if Instant::now() >= deadline {
-            bail!("Import command timed out");
+            bail!(OperationError::new(
+                ErrorCode::Timeout,
+                "Import command timed out"
+            ));
         }
         ensure!(
             stdout.metadata()?.len() <= super::MAX_IMPORT_BYTES as u64
                 && stderr.metadata()?.len() <= STDERR_LIMIT,
-            "import command output exceeds safety limit"
+            OperationError::new(
+                ErrorCode::InvalidInput,
+                "import command output exceeds safety limit"
+            )
         );
         if let Some(status) = child.0.try_wait()? {
             break status;

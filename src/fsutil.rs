@@ -86,7 +86,11 @@ fn atomic_publish(
         match fs::metadata(path) {
             Ok(metadata) => {
                 if metadata.permissions().readonly() {
-                    anyhow::bail!("file is read-only: {}", path.display());
+                    return Err(crate::operation::OperationError::new(
+                        crate::operation::ErrorCode::PermissionDenied,
+                        format!("file is read-only: {}", path.display()),
+                    )
+                    .into());
                 }
                 #[cfg(unix)]
                 {
@@ -136,9 +140,14 @@ fn atomic_publish(
     }
     .with_context(|| format!("failed to publish {}", path.display()))?;
     #[cfg(unix)]
-    fs::File::open(parent)?
-        .sync_all()
-        .context("failed to sync publication directory")?;
+    if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
+        let mut failure = crate::operation::OperationError::new(
+            crate::operation::ErrorCode::PartialCompletion,
+            "Bytes were published, but syncing the publication directory failed.",
+        );
+        failure.details = serde_json::json!({"published": true, "path": path});
+        return Err(anyhow::Error::new(failure).context(error));
+    }
     Ok(())
 }
 
@@ -151,11 +160,30 @@ fn atomic_write_impl(path: &Path, data: &[u8], mode: Option<u32>, replace: bool)
 
 /// Stream a regular file into an atomic publication, retaining source permissions.
 pub fn atomic_copy(source: &Path, destination: &Path, replace: bool) -> Result<()> {
+    atomic_copy_impl(source, destination, replace, None)
+}
+
+pub(crate) fn atomic_copy_checked(
+    source: &Path,
+    destination: &Path,
+    replace: bool,
+    expected: &[u8; 32],
+) -> Result<()> {
+    atomic_copy_impl(source, destination, replace, Some(expected))
+}
+
+fn atomic_copy_impl(
+    source: &Path,
+    destination: &Path,
+    replace: bool,
+    expected: Option<&[u8; 32]>,
+) -> Result<()> {
     anyhow::ensure!(
         fs::symlink_metadata(source)?.is_file(),
         "copy source must be a regular non-symlink file"
     );
     let mut source = fs::File::open(source)?;
+    let before = source.metadata()?;
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt;
@@ -172,7 +200,41 @@ pub fn atomic_copy(source: &Path, destination: &Path, replace: bool) -> Result<(
     #[cfg(not(unix))]
     let mode = None;
     atomic_publish(destination, mode, replace, |file| {
-        std::io::copy(&mut source, file)?;
+        let copied = if let Some(expected) = expected {
+            use std::io::{Read, Write};
+            let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut buffer = [0; 16 * 1024];
+            let mut copied = 0u64;
+            loop {
+                let count = source.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                digest.update(&buffer[..count]);
+                file.write_all(&buffer[..count])?;
+                copied += count as u64;
+            }
+            anyhow::ensure!(
+                digest.finish().as_ref() == expected,
+                crate::operation::OperationError::new(
+                    crate::operation::ErrorCode::StaleRevision,
+                    "Copy source changed; destination retained."
+                )
+            );
+            copied
+        } else {
+            std::io::copy(&mut source, file)?
+        };
+        let after = source.metadata()?;
+        anyhow::ensure!(
+            copied == before.len()
+                && after.len() == before.len()
+                && after.modified().ok() == before.modified().ok(),
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::StaleRevision,
+                "Copy source changed during reading; destination retained."
+            )
+        );
         Ok(())
     })
 }
@@ -186,6 +248,15 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 /// Publish complete bytes as a new file; never replace an existing destination.
 pub fn atomic_create(path: &Path, data: &[u8]) -> Result<()> {
     atomic_write_impl(path, data, None, false)
+}
+
+/// Create a private temporary source without replacing an existing file.
+pub(crate) fn atomic_create_private(path: &Path, data: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    let mode = Some(0o600);
+    #[cfg(not(unix))]
+    let mode = None;
+    atomic_write_impl(path, data, mode, false)
 }
 
 /// Replace an existing file while preserving its Unix permission bits.
@@ -298,6 +369,14 @@ impl Drop for TempFileGuard {
 /// RAII guard: zero-fills then removes a file containing secret plaintext on drop.
 pub struct SecretTempFile(Option<PathBuf>);
 
+/// Parse the configured editor using the same whitespace convention as the TUI.
+pub(crate) fn external_command(specification: &str) -> std::process::Command {
+    let mut parts = specification.split_whitespace();
+    let mut command = std::process::Command::new(parts.next().unwrap_or("vi"));
+    command.args(parts);
+    command
+}
+
 impl SecretTempFile {
     pub fn new(path: PathBuf) -> Self {
         Self(Some(path))
@@ -389,6 +468,26 @@ pub fn can_run(bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_copy_does_not_publish_bytes_outside_the_expected_revision() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        fs::write(&source, b"new bytes")?;
+        fs::write(&destination, b"retained")?;
+        assert!(atomic_copy_checked(&source, &destination, true, &[0; 32]).is_err());
+        assert_eq!(fs::read(&destination)?, b"retained");
+        let digest = ring::digest::digest(&ring::digest::SHA256, b"new bytes");
+        atomic_copy_checked(
+            &source,
+            &destination,
+            true,
+            &digest.as_ref().try_into().unwrap(),
+        )?;
+        assert_eq!(fs::read(destination)?, b"new bytes");
+        Ok(())
+    }
 
     #[test]
     fn atomic_copies_preserve_bytes_permissions_and_existing_destinations() -> Result<()> {

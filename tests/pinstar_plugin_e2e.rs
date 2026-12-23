@@ -77,11 +77,82 @@ fn make_plugin(canvas_content: &str) -> (PinstarPlugin, std::path::PathBuf) {
     (plugin, path)
 }
 
+#[test]
+fn canvas_host_reference_guard_retains_failed_drafts_and_rejects_private_open() -> anyhow::Result<()>
+{
+    let (mut plugin, path) = make_plugin(r#"{"nodes":[],"edges":[]}"#);
+    let before = std::fs::read(&path)?;
+    let private = path.parent().expect("fixture parent").join(".private");
+    std::fs::create_dir_all(&private)?;
+    std::fs::write(private.join("image.png"), b"private")?;
+    let node: pinstar::data::CanvasNode = serde_json::from_value(serde_json::json!({
+        "id":"private","type":"file","x":1,"y":2,"width":10,"height":10,
+        "file":".private/image.png"
+    }))?;
+    assert!(plugin.state.edit_data(|data| data.add_node(node)).is_err());
+    assert!(plugin.state.has_unsaved_changes());
+    assert!(plugin.state.data.node("private").is_some());
+    assert_eq!(std::fs::read(&path)?, before);
+    plugin.state.undo()?;
+    assert_eq!(plugin.state.data.nodes, Vec::new());
+    let invalid = serde_json::json!({"nodes":[{
+        "id":"private","type":"file","x":1,"y":2,"width":10,"height":10,
+        "file":".private/image.png"
+    }],"edges":[]});
+    std::fs::write(&path, invalid.to_string())?;
+    let result = PinstarPlugin::new(
+        &path,
+        &clin::config::ClinConfig::default(),
+        Keybinds::default(),
+        clin::keybinds::KeyMatcher::new(),
+        None,
+        &path.parent().expect("fixture parent").join("data"),
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(path)?, invalid.to_string());
+    Ok(())
+}
+
 fn key(c: char) -> crossterm::event::Event {
     crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char(c),
         crossterm::event::KeyModifiers::NONE,
     ))
+}
+
+#[test]
+fn canvas_host_saves_and_history_preserve_extension_fields() -> anyhow::Result<()> {
+    let original = r#"{"extensions":{"retained":[1,2]},"nodes":[{"type":"text","id":"a","x":1,"y":2,"width":200,"height":100,"text":"Original","title":"Original title","custom":{"nested":true}}],"edges":[{"id":"e","fromNode":"a","toNode":"a","fromEnd":"none","toEnd":"arrow","custom":["keep"]}]}"#;
+    let (mut plugin, path) = make_plugin(original);
+    plugin.state.selection.select_only("a".into());
+    plugin.state.rename_node_id("renamed".into());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(saved["nodes"][0]["id"], "renamed");
+    assert_eq!(saved["nodes"][0]["custom"]["nested"], true);
+    assert_eq!(saved["extensions"]["retained"], serde_json::json!([1, 2]));
+    assert_eq!(saved["edges"][0]["fromNode"], "renamed");
+    assert_eq!(saved["edges"][0]["toNode"], "renamed");
+    assert_eq!(saved["edges"][0]["fromEnd"], "none");
+    assert_eq!(saved["edges"][0]["toEnd"], "arrow");
+    assert_eq!(saved["edges"][0]["custom"], serde_json::json!(["keep"]));
+    assert_eq!(plugin.state.undo_stack.len(), 1);
+    plugin.state.undo()?;
+    let undone: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_eq!(undone["nodes"][0]["id"], "a");
+    assert_eq!(undone["nodes"][0]["text"], "Original");
+    assert_eq!(undone["nodes"][0]["title"], "Original title");
+    assert_eq!(undone["nodes"][0]["custom"], saved["nodes"][0]["custom"]);
+    assert_eq!(undone["extensions"], saved["extensions"]);
+    assert_eq!(undone["edges"][0]["fromNode"], "a");
+    assert_eq!(undone["edges"][0]["toNode"], "a");
+    assert_eq!(undone["edges"][0]["toEnd"], "arrow");
+    assert_eq!(undone["edges"][0]["custom"], saved["edges"][0]["custom"]);
+    plugin.state.redo()?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path)?)?,
+        saved
+    );
+    Ok(())
 }
 
 #[cfg(unix)]

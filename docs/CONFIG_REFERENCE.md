@@ -21,13 +21,15 @@ chapter = "04"
 
 Names must match `[A-Za-z_][A-Za-z0-9_]*`. Built-ins (`date`, `datetime`, `time`, `weekday`, `year`, `month`, `day`) cannot be overridden. Unknown tokens stay literal and warn; invalid configuration blocks template-based creation. These note variables are separate from the UI/statusline interpolation variables documented below.
 
-Use **Edit Folder Template Variables** in the command palette to create/edit the selected physical folder's config, or select its muted `.clin-template.toml` item and press Enter. A gear badge on the folder item indicates its own local config; inherited-only variables do not add a badge. CLI creation selects the destination with `--folder` in `clin notes new -t ...`. See [Template System](TEMPLATES.md#folder-local-custom-variables) for inheritance, validation, and CLI precedence details.
+Use **Edit Folder Template Variables** in the command palette to create/edit the selected physical folder's config, or select its muted `.clin-template.toml` item and press Enter. A gear badge on the folder item indicates its own local config; inherited-only variables do not add a badge. CLI creation selects the destination with `--folder` in `clin notes create -t ...`. See [Template System](TEMPLATES.md#folder-local-custom-variables) for inheritance, validation, and CLI precedence details.
 
 ---
 
 ## Configuration
 
-Run `clin config show` to print the active configuration file path. `clin --config <PATH>` relocates the config file, preset keybinds, and custom themes, but not application data/cache roots. `clin config reset` resets canonical config values; it keeps vault files, encryption keys, local state, caches, themes, and keybind files.
+Run `clin config path` to print the active configuration file path. `clin --config <PATH>` relocates the config file, preset keybinds, and custom themes, but not application data/cache roots. `clin config reset --yes` resets canonical config values; it keeps vault files, encryption keys, local state, caches, themes, and keybind files.
+
+Use `clin config get [KEY]`, `config set KEY --value JSON`, `config unset KEY`, and `config validate` for automation. These commands operate without a vault; writes validate typed settings, preserve comments and unrelated values, and coordinate with TUI saves. See [CLI configuration](CLI.md#configuration) for concurrency and external-editor behavior.
 
 **Sources:** `src/config/structs.rs` (schema/defaults), `src/config/types.rs` (enum values), `src/config/mod.rs` (loading/migration), `src/keybinds/defaults.rs` (default bindings).
 
@@ -37,7 +39,7 @@ The default vault is `<Documents>/clin Vault`. Documents resolves through platfo
 
 | Data | Location |
 |---|---|
-| Active config | `clin config show`; Linux: `$XDG_CONFIG_HOME/clin/config.toml` or `~/.config/clin/config.toml`; macOS: `~/.config/clin/config.toml`; Windows: platform `ProjectDirs` config directory |
+| Active config | `clin config path`; Linux: `$XDG_CONFIG_HOME/clin/config.toml` or `~/.config/clin/config.toml`; macOS: `~/.config/clin/config.toml`; Windows: platform `ProjectDirs` config directory |
 | Keybinds / custom themes | `<active-config-dir>/keybinds/<preset>.toml` / `<active-config-dir>/themes/*.toml` |
 | Note-summary cache | `<application-cache-dir>/vaults/<vault-digest>/note_cache_plain_v4.bin`; `clin cache reset` removes current vault's cache and legacy caches |
 | Templates | `<vault>/.clin/templates/` |

@@ -38,6 +38,7 @@ template = "{book} / {chapter} / {date} / {missing}"
             "inherit_parent = true\n[variables]\nchapter = '04'\n",
         )
         .unwrap();
+        fs::write(dir.path().join("config.toml"), "").unwrap();
         Self { dir, root }
     }
 
@@ -47,7 +48,7 @@ template = "{book} / {chapter} / {date} / {missing}"
             .arg(self.dir.path().join("config.toml"))
             .arg("--vault")
             .arg(&self.root)
-            .args(["notes", "new", "--no-tui"])
+            .args(["notes", "create"])
             .args(args)
             .env("HOME", self.dir.path().join("home"))
             .env("USERPROFILE", self.dir.path().join("home"))
@@ -117,6 +118,7 @@ fn cli_explicit_title_and_body_stay_literal_and_override_template() {
         "books/04",
         "--body",
         "Literal {book}",
+        "--title",
         "Explicit {chapter}",
     ]);
     assert!(
@@ -146,7 +148,7 @@ fn cli_invalid_config_and_paths_create_no_partial_note() {
     assert!(String::from_utf8_lossy(&output.stderr).contains(".clin-template.toml"));
     assert_eq!(notes(&vault.root).len(), 0);
     for folder in ["../outside", "/tmp/outside", "books/../../outside"] {
-        let output = vault.run(&["--folder", folder, "Blank"]);
+        let output = vault.run(&["--folder", folder, "--title", "Blank"]);
         assert!(!output.status.success(), "{folder}");
         assert_eq!(notes(&vault.root).len(), 0);
     }

@@ -157,10 +157,7 @@ impl App {
             } = converted;
             match task.target {
                 ImportTarget::NewNote => {
-                    let id = std::path::Path::new(&task.folder).join(self.storage.new_note_id());
-                    let id = id
-                        .to_str()
-                        .ok_or_else(|| anyhow::anyhow!("Invalid import destination"))?;
+                    let id = self.storage.new_note_id_in(&task.folder);
                     let note = crate::storage::Note {
                         baseline: None,
                         title,
@@ -168,10 +165,11 @@ impl App {
                         tags: Vec::new(),
                         updated_at: crate::ui::now_unix_secs(),
                     };
-                    let saved = self.storage.save_note(id, &note)?;
-                    self.refresh_note_single(None, &saved);
-                    self.load_and_open_note(&saved, None);
+                    let saved = self.storage.save_note_snapshot(&id, &note)?;
+                    self.refresh_note_single(None, saved.id());
+                    self.load_and_open_note(saved.id(), None);
                     self.set_temporary_status_static("Imported note saved");
+                    self.record_saved_note_goals(None, &saved);
                     Ok(())
                 }
                 ImportTarget::AppendCurrent => {
@@ -247,6 +245,8 @@ mod tests {
             let ids = app.storage.list_note_ids(false, false)?;
             assert_eq!(ids.len(), 1);
             let note = app.storage.load_note(&ids[0])?;
+            assert_eq!(app.goals_progress.words_written, 2);
+            assert_eq!(app.goals_progress.notes_modified.len(), 1);
             assert_eq!(
                 note.content,
                 if target == ImportTarget::AppendCurrent {

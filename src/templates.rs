@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod documents;
 #[cfg(test)]
 mod folder_ui_tests;
 mod variables;
@@ -63,9 +64,20 @@ impl RenderedTemplate {
 }
 
 impl Template {
+    pub fn parse(source: &str) -> Result<Self> {
+        toml::from_str(source).map_err(|error| {
+            crate::operation::OperationError::new(
+                crate::operation::ErrorCode::InvalidInput,
+                format!("Invalid template: {error}"),
+            )
+            .into()
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
-        let content = fs::read_to_string(path).context("failed to read template file")?;
-        toml::from_str::<Template>(&content).context("failed to parse template")
+        let content = crate::storage::documents::read_bounded_text(path, 16 * 1024 * 1024)
+            .context("failed to read template file")?;
+        Self::parse(&content)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -238,15 +250,24 @@ fn sanitize_filename(name: &str) -> String {
     result
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TemplateSummary {
     pub filename: String,
     pub name: String,
+    pub path: String,
+    pub revision: String,
+}
+
+pub struct TemplateScan {
+    pub items: Vec<TemplateSummary>,
+    pub warnings: Vec<String>,
 }
 
 impl crate::storage::Storage {
     pub fn ensure_templates_dir(&self) -> Result<()> {
+        self.template_file_path("default.toml")?;
         fs::create_dir_all(&self.templates_dir).context("failed to create templates directory")?;
+        self.template_file_path("default.toml")?;
         Ok(())
     }
 
@@ -256,68 +277,118 @@ impl crate::storage::Storage {
     }
 
     pub fn list_templates(&self) -> Result<Vec<TemplateSummary>> {
-        let mut templates = Vec::new();
+        let mut items = self.scan_templates()?.items;
+        items.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.filename.cmp(&b.filename))
+        });
+        Ok(items)
+    }
 
-        if !self.templates_dir.exists() {
-            return Ok(templates);
+    /// Inspect templates without repairing files or hiding individual parse failures.
+    pub fn scan_templates(&self) -> Result<TemplateScan> {
+        let mut result = TemplateScan {
+            items: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let root = self
+            .data_dir
+            .canonicalize()
+            .context("failed to resolve template vault")?;
+        let relative = self
+            .templates_dir
+            .strip_prefix(&self.data_dir)
+            .context("templates directory must be inside the vault")?;
+        let mut directory = root;
+        for part in relative.components() {
+            anyhow::ensure!(
+                matches!(part, std::path::Component::Normal(_)),
+                crate::operation::OperationError::new(
+                    crate::operation::ErrorCode::InvalidInput,
+                    "Invalid templates directory."
+                )
+            );
+            directory.push(part);
+            match fs::symlink_metadata(&directory) {
+                Ok(metadata) => anyhow::ensure!(
+                    metadata.is_dir() && !metadata.file_type().is_symlink(),
+                    crate::operation::OperationError::new(
+                        crate::operation::ErrorCode::InvalidInput,
+                        "Template directories must be real directories."
+                    )
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(result),
+                Err(error) => return Err(error.into()),
+            }
         }
-
-        for entry in
-            fs::read_dir(&self.templates_dir).context("failed to read templates directory")?
-        {
+        for entry in fs::read_dir(&directory).context("failed to read templates directory")? {
             let entry = entry.context("failed to read template entry")?;
             let path = entry.path();
-
-            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
                 continue;
             }
-
-            let filename = path
+            let name = path
                 .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            match Template::load(&path) {
-                Ok(template) => {
-                    templates.push(TemplateSummary {
-                        filename,
-                        name: template.name,
-                    });
-                }
-                Err(_) => {
-                    continue;
-                }
+                .and_then(|stem| stem.to_str())
+                .context("template filename must be UTF-8")?;
+            let loaded = (|| -> Result<_> {
+                let metadata = fs::symlink_metadata(&path)?;
+                anyhow::ensure!(
+                    metadata.is_file() && !metadata.file_type().is_symlink(),
+                    "template must be a regular non-symlink file"
+                );
+                let snapshot = self.load_template_document(&path)?;
+                Ok((Template::parse(snapshot.source())?, snapshot))
+            })();
+            match loaded {
+                Ok((template, snapshot)) => result.items.push(TemplateSummary {
+                    filename: name.to_owned(),
+                    name: template.name,
+                    path: snapshot.id().to_owned(),
+                    revision: snapshot.revision(),
+                }),
+                Err(error) => result
+                    .warnings
+                    .push(format!("{}: {error:#}", path.display())),
             }
         }
-
-        templates.sort_by_key(|a| a.name.to_lowercase());
-
-        Ok(templates)
+        result.items.sort_by(|a, b| a.filename.cmp(&b.filename));
+        result.warnings.sort();
+        Ok(result)
     }
 
     pub fn load_template(&self, filename: &str) -> Result<Template> {
         let path = self.template_path(filename);
-        Template::load(&path)
+        Template::parse(self.load_template_document(&path)?.source())
     }
 
     pub fn save_template(&self, filename: &str, template: &Template) -> Result<()> {
-        self.ensure_templates_dir()?;
+        let _guard = self.write_guard()?;
         let path = self.template_path(filename);
-        template.save(&path)
+        let source = toml::to_string_pretty(template)?;
+        match self.load_template_document(&path) {
+            Ok(baseline) => {
+                self.save_template_document_to_locked(&baseline, &source, &path)?;
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                self.create_template_document_locked(&path, &source)?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     pub fn delete_template(&self, filename: &str) -> Result<()> {
+        let _guard = self.write_guard()?;
         let path = self.template_path(filename);
-        fs::remove_file(&path).with_context(|| {
-            format!(
-                "failed to delete template file '{}'",
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-            )
-        })?;
-        Ok(())
+        let baseline = self.load_template_document(&path)?;
+        self.delete_template_document_locked(&baseline)
     }
 
     pub fn load_default_template(&self) -> Option<Template> {
@@ -330,12 +401,23 @@ impl crate::storage::Storage {
             .unwrap_or(false)
     }
 
-    pub fn create_example_templates(&self) -> Result<()> {
-        if self.has_templates() {
-            return Ok(());
-        }
+    pub fn create_example_templates(&self) -> Result<Vec<TemplateSummary>> {
+        let _guard = self.write_guard()?;
+        self.create_example_templates_locked()
+    }
 
-        self.ensure_templates_dir()?;
+    pub(crate) fn create_example_templates_locked(&self) -> Result<Vec<TemplateSummary>> {
+        self.template_file_path("meeting.toml")?;
+        match fs::read_dir(&self.templates_dir) {
+            Ok(mut entries) => {
+                if let Some(entry) = entries.next() {
+                    entry?;
+                    return Ok(Vec::new());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
 
         let meeting = Template {
             name: "Meeting Notes".to_string(),
@@ -369,7 +451,6 @@ impl crate::storage::Storage {
                 .to_string(),
             },
         };
-        self.save_template("meeting", &meeting)?;
 
         let todo = Template {
             name: "Todo List".to_string(),
@@ -398,7 +479,6 @@ impl crate::storage::Storage {
                 .to_string(),
             },
         };
-        self.save_template("todo", &todo)?;
 
         let journal = Template {
             name: "Journal Entry".to_string(),
@@ -425,9 +505,47 @@ impl crate::storage::Storage {
                 .to_string(),
             },
         };
-        self.save_template("journal", &journal)?;
-
-        Ok(())
+        let examples = [("meeting", meeting), ("todo", todo), ("journal", journal)];
+        let mut created = Vec::new();
+        for (index, (filename, template)) in examples.iter().enumerate() {
+            let source = toml::to_string_pretty(template)?;
+            let snapshot = match self
+                .create_template_document_locked(&self.template_path(filename), &source)
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    if created.is_empty()
+                        && crate::operation::error_code(&error)
+                            != crate::operation::ErrorCode::PartialCompletion
+                    {
+                        return Err(error);
+                    }
+                    let mut failure = crate::operation::OperationError::new(
+                        crate::operation::ErrorCode::PartialCompletion,
+                        "Some example templates were created; initialization stopped.",
+                    );
+                    let failed = error
+                        .downcast_ref::<crate::operation::OperationError>()
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            crate::operation::OperationError::new(
+                                crate::operation::error_code(&error),
+                                format!("{error:#}"),
+                            )
+                        });
+                    failure.details = serde_json::json!({"published": true, "completed": created,
+                    "failed": {"filename": filename, "error": failed}, "unattempted": examples[index + 1..].iter().map(|(name, _)| name).collect::<Vec<_>>()});
+                    return Err(anyhow::Error::new(failure).context(error));
+                }
+            };
+            created.push(TemplateSummary {
+                filename: (*filename).to_owned(),
+                name: template.name.clone(),
+                path: snapshot.id().to_owned(),
+                revision: snapshot.revision(),
+            });
+        }
+        Ok(created)
     }
 }
 

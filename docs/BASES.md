@@ -6,7 +6,7 @@ implemented. Obsidian runtime parity has not been demonstrated.
 
 ## Open and navigate
 
-Open a `.base` file from the notes list, or use `clin notes open TITLE`.
+Open a `.base` file from the notes list, or use `clin tui --open PATH.base`.
 `[features] bases_view` enables the view (default enabled). The first saved view
 opens by default. Create a base through Notes' **Create New → Bases (.base)**
 selector or command palette's **Create Bases File** action. The selector uses the

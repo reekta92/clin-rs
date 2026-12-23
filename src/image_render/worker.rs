@@ -118,13 +118,17 @@ fn decode_image(key: &PathBuf, max_dim: u32) -> Result<DynamicImage> {
     Ok(resize_image(img, max_dim))
 }
 
-pub(crate) fn decode_public_image(bytes: Vec<u8>, max_dim: u32) -> Result<DynamicImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+pub(crate) fn public_image_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(16 * 1024 * 1024);
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
-    reader.limits(limits);
+    limits
+}
+
+pub(crate) fn decode_public_image(bytes: Vec<u8>, max_dim: u32) -> Result<DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(public_image_limits());
     let image = reader
         .decode()
         .map_err(|error| anyhow::anyhow!("public image decode rejected: {error}"))?;

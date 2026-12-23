@@ -1,11 +1,16 @@
 use super::Action;
+use super::import::{ConvertedImport, MAX_IMPORT_BYTES, process};
 use crate::app::App;
-use anyhow::{Context, Result};
+use crate::operation::{ErrorCode, OperationError};
+use anyhow::{Context, Result, ensure};
 use arboard::Clipboard;
 use image::{DynamicImage, RgbaImage};
 use std::borrow::Cow;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub struct OcrPasteAction;
 
@@ -14,45 +19,22 @@ fn is_wayland() -> bool {
 }
 
 fn get_clipboard_image_wayland() -> Result<DynamicImage> {
-    if !crate::fsutil::can_run("wl-paste") {
-        anyhow::bail!("wl-paste is not installed. Please install wl-clipboard.");
-    }
-
-    let mut child = Command::new("wl-paste")
-        .arg("--type")
-        .arg("image/png")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Failed to spawn wl-paste")?;
-
-    let mut stdout = child.stdout.take().context("Failed to capture stdout")?;
-    let mut image_data = Vec::new();
-    stdout
-        .read_to_end(&mut image_data)
-        .context("Failed to read image data")?;
-
-    let status = child.wait().context("Failed to wait on wl-paste")?;
-
-    if !status.success() {
-        if let Some(mut stderr) = child.stderr {
-            let mut err_msg = String::new();
-            let _ = stderr.read_to_string(&mut err_msg);
-            if !err_msg.is_empty() {
-                anyhow::bail!("wl-paste failed: {}", err_msg.trim());
-            }
-        }
-        anyhow::bail!("Clipboard does not contain an image or wl-paste failed.");
-    }
-
-    if image_data.is_empty() {
-        anyhow::bail!("wl-paste returned empty data.");
-    }
-
-    let img = image::load_from_memory(&image_data)
-        .context("Failed to decode clipboard image data (expected PNG)")?;
-
-    Ok(img)
+    let mut command = Command::new("wl-paste");
+    command.args(["--type", "image/png"]);
+    let output = process::run(
+        command,
+        None,
+        &AtomicBool::new(false),
+        Duration::from_secs(5),
+    )
+    .context("Failed to run wl-paste; install wl-clipboard for Wayland clipboard support")?;
+    ensure!(
+        output.status.success(),
+        "wl-paste failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    crate::image_render::worker::decode_public_image(output.stdout, 0)
+        .context("Failed to decode clipboard image data")
 }
 
 fn get_clipboard_image_arboard() -> Result<DynamicImage> {
@@ -61,14 +43,95 @@ fn get_clipboard_image_arboard() -> Result<DynamicImage> {
         .get_image()
         .context("No image found in clipboard")?;
 
-    let img = RgbaImage::from_raw(
-        image_data.width as u32,
-        image_data.height as u32,
-        image_data.bytes.into_owned(),
-    )
-    .context("Failed to construct image from clipboard data")?;
+    let limits = crate::image_render::worker::public_image_limits();
+    let width = u32::try_from(image_data.width)?;
+    let height = u32::try_from(image_data.height)?;
+    ensure!(
+        width > 0
+            && height > 0
+            && limits.max_image_width.is_none_or(|max| width <= max)
+            && limits.max_image_height.is_none_or(|max| height <= max)
+            && limits
+                .max_alloc
+                .is_none_or(|max| image_data.bytes.len() as u64 <= max),
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            "Clipboard image exceeds safety limits"
+        )
+    );
+    let img = RgbaImage::from_raw(width, height, image_data.bytes.into_owned())
+        .context("Failed to construct image from clipboard data")?;
 
     Ok(DynamicImage::ImageRgba8(img))
+}
+
+pub(crate) fn convert_file(path: &Path, cancelled: &AtomicBool) -> Result<ConvertedImport> {
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        OperationError::new(ErrorCode::Interrupted, "OCR cancelled")
+    );
+    let source = path
+        .canonicalize()
+        .context("Failed to resolve OCR source")?;
+    ensure!(
+        source.is_file(),
+        OperationError::new(ErrorCode::InvalidInput, "OCR source must be a regular file")
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(source)?
+        .take(MAX_IMPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= MAX_IMPORT_BYTES,
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            "OCR image exceeds 16 MiB safety limit"
+        )
+    );
+    let image = crate::image_render::worker::decode_public_image(bytes, 0).map_err(|error| {
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            format!("Invalid OCR image: {error:#}"),
+        )
+    })?;
+    Ok(ConvertedImport {
+        title: super::import::file_stem_title(&path.to_string_lossy()),
+        content: extract_text(&image, cancelled)?,
+        warning: None,
+    })
+}
+
+fn extract_text(image: &DynamicImage, cancelled: &AtomicBool) -> Result<String> {
+    ensure!(
+        crate::fsutil::can_run("tesseract"),
+        OperationError::new(
+            ErrorCode::Unsupported,
+            "Tesseract is required for OCR; install it on PATH"
+        )
+    );
+    let directory = process::ImportDirectory::new()?;
+    let path = directory.path.join("image.png");
+    image.save_with_format(&path, image::ImageFormat::Png)?;
+    let mut command = Command::new("tesseract");
+    command.arg(path).args(["-", "-l", "eng"]);
+    let output = process::run(command, None, cancelled, Duration::from_secs(60))?;
+    ensure!(
+        output.status.success(),
+        "Tesseract failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).map_err(|error| {
+        OperationError::new(
+            ErrorCode::InvalidInput,
+            format!("Invalid OCR text: {error}"),
+        )
+    })?;
+    let text = super::import::sanitize_import_content(text.trim().to_owned());
+    ensure!(
+        !text.trim().is_empty(),
+        OperationError::new(ErrorCode::InvalidInput, "OCR extracted no text")
+    );
+    Ok(text)
 }
 
 impl Action for OcrPasteAction {
@@ -106,41 +169,13 @@ impl Action for OcrPasteAction {
             get_clipboard_image_arboard()?
         };
 
-        let temp_file = crate::fsutil::TempFileGuard::new(crate::fsutil::unique_temp_path("png"));
-        let temp_path = temp_file.path().to_owned();
-
-        dynamic_image
-            .save_with_format(&temp_path, image::ImageFormat::Png)
-            .context("Failed to save clipboard image to temp file")?;
-
-        let output = Command::new("tesseract")
-            .arg(temp_path)
-            .arg("-")
-            .arg("-l")
-            .arg("eng")
-            .output()
-            .context("Failed to execute tesseract. Make sure it is installed and in your PATH.")?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("Tesseract failed: {err}");
-        }
-
-        let extracted_text = super::import::sanitize_import_content(
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        );
-
-        if extracted_text.is_empty() {
-            anyhow::bail!("OCR extracted no text.");
-        }
-
-        let mut note = app.storage.load_note(note_id)?;
-        note.content.push_str("\n\n---\n**OCR Extract:**\n");
-        note.content.push_str(&extracted_text);
-        note.updated_at = crate::ui::now_unix_secs();
-
-        app.storage.save_note(note_id, &note)?;
-        app.refresh_note_single(None, note_id);
+        let extracted_text = extract_text(&dynamic_image, &AtomicBool::new(false))?;
+        app.insert_content(
+            crate::popups::ImportTarget::AppendCurrent,
+            Some(note_id),
+            String::new(),
+            format!("---\n**OCR Extract:**\n{extracted_text}"),
+        )?;
         app.set_temporary_status("OCR text appended successfully");
 
         Ok(())
@@ -188,8 +223,8 @@ impl Action for PasteImageAction {
         };
 
         // Save to temp file then import
-        let temp_file = crate::fsutil::TempFileGuard::new(crate::fsutil::unique_temp_path("png"));
-        let temp_path = temp_file.path().to_owned();
+        let directory = process::ImportDirectory::new()?;
+        let temp_path = directory.path.join("image.png");
         dynamic_image
             .save_with_format(&temp_path, image::ImageFormat::Png)
             .context("Failed to save clipboard image to temp PNG")?;
@@ -346,6 +381,7 @@ mod tests {
             return Ok(());
         };
         let _guard = crate::config::ConfigTestGuard::lock();
+        crate::config::set_config_path_override(Path::new(&root).join("config.toml"));
         let vault = std::path::Path::new(&root).join("vault");
         fs::create_dir_all(&vault)?;
         let storage = crate::storage::Storage {
@@ -362,6 +398,22 @@ mod tests {
         assert_eq!(
             app.storage.load_note("note.md")?.content,
             "original\n\n---\n**OCR Extract:**\nfirst line\nsecond line\tcolumn"
+        );
+        app.load_and_open_note("note.md", None);
+        app.editor.body = crate::editor_document::EditorDocument::from_text("pending local");
+        OcrPasteAction.execute(&mut app, Some("note.md"))?;
+        assert_eq!(
+            app.storage.load_note("note.md")?.content,
+            "pending local\n\n---\n**OCR Extract:**\nfirst line\nsecond line\tcolumn"
+        );
+        let before = app.storage.load_document("note.md")?;
+        app.editor.body = crate::editor_document::EditorDocument::from_text("retained local");
+        app.storage.save_document(&before, "external")?;
+        assert!(OcrPasteAction.execute(&mut app, Some("note.md")).is_err());
+        assert_eq!(app.storage.load_document("note.md")?.source(), "external");
+        assert_eq!(
+            app.editor.body.lines().join("\n"),
+            "retained local\n\n---\n**OCR Extract:**\nfirst line\nsecond line\tcolumn"
         );
         Ok(())
     }

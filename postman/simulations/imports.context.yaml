@@ -1,0 +1,81 @@
+purpose:
+  stands_in_for: >-
+    Repository-authored HTTP import fixtures, with no external provider or owner
+    contract asserted. The local simulation models the responses consumed by Clin.
+  unblocks: >-
+    Repeatable CLI publication, fallback, redirect, size-limit, and cancellation
+    checks without contacting real websites or using provider credentials.
+assumptions:
+  - id: cli-import-plain-response
+    status: supported
+    claim: >-
+      Against the plain-text fixture, CLI URL creation and append publish the
+      returned UTF-8 body through the ordinary guarded note handlers.
+    reason: >-
+      The real CLI processes returned committed results and subsequent note reads
+      matched the expected bodies. This establishes caller behavior for the fixture.
+    verification: >-
+      On 2026-11-02, ran import_url_cli_simulation against a local Postman run at
+      the cli-imports-2026-11-02 fingerprint. Its request log recorded both GET
+      /plain calls; the test verified creation and revision-checked append.
+    source: tests/cli_rework.rs::import_url_cli_simulation; postman/mocks/imports/default.js
+    updated_at: "2026-11-02"
+  - id: cli-import-failure-publication
+    status: supported
+    claim: >-
+      In the tested HTTP failure, redirect-loop, unsupported-redirect, and empty-body
+      scenarios, CLI URL imports fail without publishing the destination note.
+    reason: >-
+      The first run exposed an unsupported-scheme 302 reaching conversion. Clin now
+      rejects final unresolved/non-success responses, and the acceptance rerun passed.
+    verification: >-
+      On 2026-11-02, the local request log recorded /failed, /loop, /unsafe, and
+      /empty responses. The real CLI returned the expected structured failures;
+      the test verified that each destination remained absent. The fixture uses
+      synthetic responses and does not establish real website availability.
+    source: src/actions/import.rs::convert_url_cancellable; tests/cli_rework.rs::import_url_cli_simulation
+    updated_at: "2026-11-02"
+  - id: cli-import-response-budget
+    status: supported
+    claim: >-
+      For the fixture's declared and chunked 16777217-byte bodies, CLI URL imports
+      reject responses beyond the existing 16 MiB budget before note publication.
+    reason: >-
+      Both transport paths ran against the local stand-in and returned invalid-input
+      failures with absent destinations, exercising header and streamed-byte limits.
+    verification: >-
+      On 2026-11-02, import_url_cli_simulation passed its /oversized and /chunked
+      checks. The Postman request log recorded both large responses.
+    source: src/http.rs::read_bounded; tests/cli_rework.rs::import_url_cli_simulation
+    updated_at: "2026-11-02"
+  - id: cli-import-converter-fallback
+    status: supported
+    claim: >-
+      With controlled extractor failure and converter success, a redirected HTML
+      import publishes the converted fixture body and returns a fallback warning.
+    reason: >-
+      This verifies process orchestration and warning propagation. The controlled
+      executables do not establish real conversion or article-extraction quality.
+    verification: >-
+      On 2026-11-02, the CLI acceptance followed /redirect to /article.html and
+      verified the saved body and warning after a failing extractor executable.
+    source: tests/cli_rework.rs::import_url_cli_simulation; src/actions/import.rs::convert_url_cancellable
+    updated_at: "2026-11-02"
+  - id: pending-import-http-cancellation
+    status: supported
+    claim: >-
+      While the fixture delays /slow, the shared URL download cancels promptly
+      when its cancellation flag is set.
+    reason: >-
+      The existing cancellation acceptance passed in 0.20 seconds against the
+      two-second fixture response. This verifies caller cancellation in that scenario.
+    verification: >-
+      On 2026-11-02, ran the ignored URL cancellation test explicitly against the
+      local simulation; the request log recorded /slow and its delayed response.
+    source: src/actions/import.rs::tests::url_download_can_cancel_a_pending_response; postman/mocks/imports/default.js
+    updated_at: "2026-11-02"
+fingerprints:
+  - id: cli-imports-2026-11-02
+    date: "2026-11-02"
+    commit: "7c93fb7"
+    cli: "1.76.0"

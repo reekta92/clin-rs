@@ -3,10 +3,14 @@ use super::{
     ical,
     store::{Collection, Conflict, Remote, Resource, Store},
 };
-use crate::storage::Storage;
+use crate::{
+    operation::{ErrorCode, OperationError},
+    storage::Storage,
+};
 use anyhow::{Context, Result, bail, ensure};
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
 use reqwest::{Client, Method, StatusCode, Url};
+use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashSet},
     time::Duration,
@@ -295,27 +299,69 @@ struct Connection {
     password: Option<String>,
 }
 
+fn transport_failure(error: &reqwest::Error) -> OperationError {
+    let mut failure = OperationError::new(
+        if error.is_timeout() {
+            ErrorCode::Timeout
+        } else {
+            ErrorCode::Internal
+        },
+        "CalDAV transport failed; pending local changes retained",
+    );
+    failure.details = serde_json::json!({"kind": if error.is_timeout() {
+        "timeout"
+    } else {
+        "transport"
+    }});
+    failure
+}
+
+fn status_failure(operation: &str, status: StatusCode) -> OperationError {
+    let authentication = matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN);
+    let mut failure = OperationError::new(
+        if authentication {
+            ErrorCode::PermissionDenied
+        } else {
+            ErrorCode::Internal
+        },
+        format!(
+            "CalDAV {operation} returned HTTP {}; pending local changes retained",
+            status.as_u16()
+        ),
+    );
+    failure.details = serde_json::json!({"http_status": status.as_u16(), "kind":
+        if authentication { "authentication" } else if status.is_server_error() { "server" } else { "protocol" }});
+    failure
+}
+
 impl Connection {
     fn new(account: &Account) -> Result<Self> {
         account.validate()?;
         let password = if account.password_env.is_empty() {
             None
         } else {
-            let value = std::env::var(&account.password_env).with_context(|| {
-                format!(
-                    "Set the {} environment variable before starting clin",
-                    account.password_env
+            let value = std::env::var(&account.password_env).map_err(|_| {
+                OperationError::new(
+                    ErrorCode::PermissionDenied,
+                    format!(
+                        "Set the {} environment variable before starting clin",
+                        account.password_env
+                    ),
                 )
             })?;
             ensure!(
                 !value.is_empty(),
-                "CalDAV password environment variable is empty"
+                OperationError::new(
+                    ErrorCode::PermissionDenied,
+                    "CalDAV password environment variable is empty"
+                )
             );
             Some(value)
         };
         Ok(Self {
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(30))
                 .user_agent("clin-calendar")
@@ -339,25 +385,15 @@ impl Connection {
     }
 
     async fn text(response: reqwest::Response) -> Result<String> {
-        ensure!(
-            response
-                .content_length()
-                .is_none_or(|n| n <= ical::MAX_BYTES as u64),
-            "CalDAV response exceeds 16 MiB"
-        );
-        let mut response = response;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let bytes = crate::http::read_bounded(response, ical::MAX_BYTES)
             .await
-            .map_err(reqwest::Error::without_url)?
-        {
-            ensure!(
-                bytes.len() + chunk.len() <= ical::MAX_BYTES,
-                "CalDAV response exceeds 16 MiB"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
+            .map_err(|error| {
+                if let Some(network) = error.downcast_ref::<reqwest::Error>() {
+                    transport_failure(network).into()
+                } else {
+                    error
+                }
+            })?;
         String::from_utf8(bytes).context("CalDAV response is not UTF-8")
     }
 
@@ -369,11 +405,10 @@ impl Connection {
             .body(PROPERTIES)
             .send()
             .await
-            .map_err(reqwest::Error::without_url)?;
+            .map_err(|error| transport_failure(&error))?;
         ensure!(
             response.status().as_u16() == 207,
-            "CalDAV discovery returned HTTP {}",
-            response.status().as_u16()
+            status_failure("discovery", response.status())
         );
         responses(&Self::text(response).await?)
     }
@@ -475,11 +510,10 @@ impl Connection {
             .body(QUERY)
             .send()
             .await
-            .map_err(reqwest::Error::without_url)?;
+            .map_err(|error| transport_failure(&error))?;
         ensure!(
             response.status().as_u16() == 207,
-            "CalDAV calendar-query returned HTTP {}",
-            response.status().as_u16()
+            status_failure("calendar-query", response.status())
         );
         report_resources(collection, &Self::text(response).await?)
     }
@@ -489,11 +523,10 @@ impl Connection {
             .request("GET", href)?
             .send()
             .await
-            .map_err(reqwest::Error::without_url)?;
+            .map_err(|error| transport_failure(&error))?;
         ensure!(
             response.status() == StatusCode::OK,
-            "CalDAV GET returned HTTP {}",
-            response.status().as_u16()
+            status_failure("GET", response.status())
         );
         let etag = response
             .headers()
@@ -523,12 +556,51 @@ fn validate_etag(etag: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default, Serialize)]
+pub(crate) struct SyncProgress {
+    pub revision: Option<String>,
+    pub changed: bool,
+    pub collections: usize,
+    pub conflicts: usize,
+    pub remote_writes: usize,
+    pub remote_outcome_uncertain: bool,
+    pub pending_resource: Option<String>,
+}
+
+impl SyncProgress {
+    fn observe(&mut self, store: &Store) {
+        let revision = store.source_revision();
+        self.changed |= self.revision.as_ref().is_some_and(|old| old != &revision);
+        self.revision = Some(revision);
+        self.conflicts = store
+            .data
+            .resources
+            .iter()
+            .filter(|r| r.conflict.is_some())
+            .count();
+    }
+
+    fn checkpoint(
+        &mut self,
+        storage: &Storage,
+        store: &mut Store,
+        data: super::store::Data,
+    ) -> Result<()> {
+        let publication = store.save_locked(storage, data);
+        self.observe(store);
+        publication
+    }
+}
+
 /// Pull first, preserve conflicts, then conditionally publish each local edit with a durable checkpoint.
-pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
+pub(crate) async fn sync_with_progress(
+    storage: &Storage,
+    accounts: &[Account],
+    progress: &mut SyncProgress,
+) -> Result<()> {
     let _guard = storage.calendar_guard()?;
     let mut store = Store::load(storage)?;
-    let mut conflicts = 0;
-    let mut collections = 0;
+    progress.observe(&store);
     for account in accounts {
         let connection = Connection::new(account)?;
         for collection in connection.discover(account).await? {
@@ -543,6 +615,7 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                 .iter_mut()
                 .filter(|r| r.collection.as_deref() == Some(&collection.url))
             {
+                tokio::task::yield_now().await;
                 let incoming = if let Some(baseline) = &r.remote {
                     remote.remove(&baseline.href)
                 } else {
@@ -563,7 +636,6 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                                 != ical::parse(&new.source)?.to_string()
                         {
                             r.conflict = Some(Conflict { remote: Some(new) });
-                            conflicts += 1;
                         } else {
                             r.source.clone_from(&new.source);
                             r.remote = Some(new);
@@ -575,18 +647,19 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                     }
                     (Some(_), None) => {
                         r.conflict = Some(Conflict { remote: None });
-                        conflicts += 1;
                     }
                     (None, None) => {}
                 }
             }
             data.resources.retain(|r| !remove.contains(&r.id));
             for incoming in remote.into_values() {
+                tokio::task::yield_now().await;
                 let mut r = Resource::new(incoming.source.clone(), Some(collection.url.clone()));
                 r.remote = Some(incoming);
                 data.resources.push(r);
             }
-            store.save_locked(storage, data)?;
+            tokio::task::yield_now().await;
+            progress.checkpoint(storage, &mut store, data)?;
             if collection.writable {
                 let pending: Vec<_> = store
                     .data
@@ -617,8 +690,21 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                             .header("Content-Type", "text/calendar; charset=utf-8")
                             .body(r.source.clone());
                     }
-                    let response = request.send().await.map_err(reqwest::Error::without_url)?;
+                    // A dropped request future cannot establish whether the server applied the write.
+                    progress.remote_outcome_uncertain = true;
+                    progress.pending_resource = Some(r.id.clone());
+                    let response = request
+                        .send()
+                        .await
+                        .map_err(|error| transport_failure(&error))?;
                     let status = response.status();
+                    if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
+                        progress.remote_outcome_uncertain = false;
+                        progress.pending_resource = None;
+                    }
+                    if status.is_success() {
+                        progress.remote_writes += 1;
+                    }
                     let mut data = (*store.data).clone();
                     if status == StatusCode::PRECONDITION_FAILED {
                         let incoming = connection.get(&href).await?;
@@ -629,7 +715,6 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                             .conflict = Some(Conflict {
                             remote: Some(incoming),
                         });
-                        conflicts += 1;
                     } else if r.deleted
                         && (status.is_success()
                             || matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE))
@@ -638,9 +723,7 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                     } else {
                         ensure!(
                             status.is_success(),
-                            "CalDAV {} returned HTTP {}; local edit retained",
-                            if r.deleted { "DELETE" } else { "PUT" },
-                            status.as_u16()
+                            status_failure(if r.deleted { "DELETE" } else { "PUT" }, status)
                         );
                         let incoming = connection.get(&href).await?;
                         let saved = data
@@ -651,17 +734,31 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
                         saved.source.clone_from(&incoming.source);
                         saved.remote = Some(incoming);
                     }
-                    store.save_locked(storage, data)?;
+                    tokio::task::yield_now().await;
+                    let previous = progress.revision.clone();
+                    let publication = progress.checkpoint(storage, &mut store, data);
+                    if publication.is_ok() || previous != progress.revision {
+                        progress.remote_outcome_uncertain = false;
+                        progress.pending_resource = None;
+                    }
+                    publication?;
                 }
             }
-            collections += 1;
+            progress.collections += 1;
         }
     }
-    Ok(if conflicts == 0 {
-        format!("Synced {collections} calendar(s)")
+    Ok(())
+}
+
+pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
+    let mut progress = SyncProgress::default();
+    sync_with_progress(storage, accounts, &mut progress).await?;
+    Ok(if progress.conflicts == 0 {
+        format!("Synced {} calendar(s)", progress.collections)
     } else {
         format!(
-            "Synced {collections} calendar(s); {conflicts} conflict(s) retained. Select event and press c to resolve."
+            "Synced {} calendar(s); {} conflict(s) retained. Select event and press c to resolve.",
+            progress.collections, progress.conflicts
         )
     })
 }
@@ -669,6 +766,74 @@ pub async fn sync(storage: &Storage, accounts: &[Account]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_status_failures_distinguish_authentication_server_and_protocol_errors() {
+        for (status, code, kind) in [
+            (
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::PermissionDenied,
+                "authentication",
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                ErrorCode::PermissionDenied,
+                "authentication",
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Internal,
+                "server",
+            ),
+            (StatusCode::FOUND, ErrorCode::Internal, "protocol"),
+        ] {
+            let failure = status_failure("discovery", status);
+            assert_eq!(failure.code, code);
+            assert_eq!(failure.details["kind"], kind);
+            assert_eq!(failure.details["http_status"], status.as_u16());
+            assert!(!failure.retryable);
+        }
+    }
+
+    #[test]
+    fn sync_progress_tracks_published_checkpoints_and_retains_state_on_stale_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = crate::calendar::tests::storage(root.path());
+        let _guard = storage.calendar_guard().unwrap();
+        let mut store = Store::load(&storage).unwrap();
+        let mut progress = SyncProgress::default();
+        progress.observe(&store);
+        let initial = progress.revision.clone();
+        let mut data = (*store.data).clone();
+        data.resources.push(Resource::new(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test\r\nDTSTART;VALUE=DATE:20261106\r\nDTEND;VALUE=DATE:20261107\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".into(), None,
+        ));
+        data.resources[0].conflict = Some(Conflict { remote: None });
+        progress.checkpoint(&storage, &mut store, data).unwrap();
+        assert!(progress.changed);
+        assert_ne!(progress.revision, initial);
+        assert_eq!(progress.conflicts, 1);
+        let published = progress.revision.clone();
+        let unchanged = (*store.data).clone();
+        progress
+            .checkpoint(&storage, &mut store, unchanged)
+            .unwrap();
+        assert_eq!(progress.revision, published);
+        std::fs::write(root.path().join(".clin/calendar.json"), "external content").unwrap();
+        let error = progress
+            .checkpoint(&storage, &mut store, super::super::store::Data::default())
+            .unwrap_err();
+        assert_eq!(
+            crate::operation::error_code(&error),
+            ErrorCode::StaleRevision
+        );
+        assert_eq!(progress.revision, published);
+        assert_eq!(progress.conflicts, 1);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(".clin/calendar.json")).unwrap(),
+            "external content"
+        );
+    }
 
     fn multistatus(body: &str) -> String {
         format!(

@@ -304,7 +304,10 @@ impl Storage {
         }
         let scan = self.scan_vault_with_policy(VaultScanPolicy::PublicFiles)?;
         if !scan.complete {
-            bail!("public vault scan incomplete: {}", scan.warnings.join("; "));
+            bail!(crate::operation::OperationError::new(
+                crate::operation::ErrorCode::PartialCompletion,
+                format!("public vault scan incomplete: {}", scan.warnings.join("; ")),
+            ));
         }
         let mut snapshot = VaultMetadata {
             property_types: self.load_property_types()?,
@@ -351,7 +354,7 @@ impl Storage {
         }
         self.document_path(id).map(Some)
     }
-    fn load_public_file_metadata(&self, id: &str) -> Result<Option<FileMetadata>> {
+    pub(crate) fn load_public_file_metadata(&self, id: &str) -> Result<Option<FileMetadata>> {
         let Some(path) = self.public_metadata_path(id)? else {
             return Ok(None);
         };
@@ -504,7 +507,7 @@ fn collect_property_links(value: &Value, links: &mut Vec<String>) {
     }
 }
 
-fn property_tags(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn property_tags(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Sequence(values)) => values
             .iter()

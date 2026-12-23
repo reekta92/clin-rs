@@ -214,6 +214,7 @@ fn palette_ctrl_space_and_history_restore_expanded_bases_host_routes() {
             app.load_and_open_note("public.md", None);
         }
         if mode == ViewMode::Canvas {
+            app.config.features.canvas_view = FeatureState::Enabled;
             let path = app.storage.notes_dir.join("map.canvas");
             fs::write(&path, "{\"nodes\":[],\"edges\":[]}").unwrap();
             app.canvas_state = Some(
@@ -276,6 +277,7 @@ fn palette_f6_expands_focused_embeds_in_notes_editor_and_canvas_and_keeps_dialog
             app.load_and_open_note("public.md", None);
         }
         if mode == ViewMode::Canvas {
+            app.config.features.canvas_view = FeatureState::Enabled;
             let path = app.storage.notes_dir.join("map.canvas");
             fs::write(&path, "{\"nodes\":[],\"edges\":[]}").unwrap();
             app.canvas_state = Some(
