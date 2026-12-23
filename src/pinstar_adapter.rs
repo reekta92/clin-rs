@@ -36,25 +36,41 @@ pub(crate) fn validate_canvas_references(
         let pinstar::data::CanvasNode::File(node) = node else {
             continue;
         };
+        let file = Path::new(&node.file);
         anyhow::ensure!(
-            !node.file.is_empty() && !node.file.contains('\\'),
+            !node.file.is_empty()
+                && (!node.file.contains('\\') || (cfg!(windows) && file.is_absolute())),
             OperationError::new(
                 ErrorCode::InvalidInput,
                 "Canvas file reference must use a public file path"
             )
         );
-        let file = Path::new(&node.file);
-        let joined = if file.is_absolute() {
-            file.to_path_buf()
+        let relative = if file.is_absolute() {
+            let path = file.strip_prefix(&root);
+            // Windows canonical paths use a verbatim prefix; user-supplied drive paths need not.
+            #[cfg(windows)]
+            let path = path.or_else(|error| {
+                let drive = root
+                    .to_str()
+                    .and_then(|s| s.strip_prefix(r"\\?\"))
+                    .ok_or(error)?;
+                file.strip_prefix(drive)
+            });
+            path.map_err(|_| {
+                OperationError::new(
+                    ErrorCode::InvalidInput,
+                    "Canvas file reference resolves outside the vault",
+                )
+            })?
+            .to_path_buf()
         } else {
-            canvas.parent().expect("public document parent").join(file)
+            // Joining onto a verbatim Windows path would collapse unvalidated `..` components.
+            canvas
+                .strip_prefix(&root)?
+                .parent()
+                .expect("public document parent")
+                .join(file)
         };
-        let relative = joined.strip_prefix(&root).map_err(|_| {
-            OperationError::new(
-                ErrorCode::InvalidInput,
-                "Canvas file reference resolves outside the vault",
-            )
-        })?;
         let mut normalized = PathBuf::new();
         for component in relative.components() {
             match component {

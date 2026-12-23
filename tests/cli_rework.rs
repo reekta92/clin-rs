@@ -2530,7 +2530,10 @@ fn imports_keep_the_opened_vault_when_its_selection_alias_changes_during_convers
             .ends_with("\n\nconverted")
     );
     assert_eq!(fs::read(other.join("target.md")).unwrap(), b"same baseline");
-    assert_eq!(vault.root.canonicalize().unwrap(), other);
+    assert_eq!(
+        vault.root.canonicalize().unwrap(),
+        other.canonicalize().unwrap()
+    );
 }
 
 #[cfg(target_os = "linux")]

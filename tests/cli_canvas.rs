@@ -315,7 +315,14 @@ fn canvas_public_references_match_native_paths_and_reject_private_or_external_fi
         ("relative", "../image.png".to_owned()),
         (
             "absolute",
-            vault.root.join("image.png").to_str().unwrap().to_owned(),
+            vault
+                .root
+                .join("image.png")
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
         ),
     ] {
         let node = json!({"type":"file","id":id,"x":0,"y":0,"width":10,"height":10,"file":file});

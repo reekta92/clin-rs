@@ -55,7 +55,7 @@ their collection, and both edge endpoints must exist. Supported sides are `top`,
 with connections requires `--cascade`, which removes all incident edges; every
 deletion also requires `--yes`.
 
-File nodes follow native Canvas-parent-relative or absolute path semantics.
+File nodes use Canvas-parent-relative paths or absolute paths under the canonical vault root.
 References must resolve to public files inside the selected vault; missing public
 files are permitted. Relative `..` components may reach another public directory
 inside the vault. Private paths, vault escapes, legacy encrypted references, and
