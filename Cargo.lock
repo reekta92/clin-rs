@@ -984,8 +984,9 @@ dependencies = [
 
 [[package]]
 name = "draw-rs"
-version = "0.1.4"
-source = "git+https://github.com/reekta92/draw-rs?rev=e243b085e9e2c150d04e2c305d034e7d19307dd1#e243b085e9e2c150d04e2c305d034e7d19307dd1"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a48c87c3bb1da2866c41d7ed1dc3e9f95f5ac0266a456488ac4b3692f9e2f56b"
 dependencies = [
  "anyhow",
  "crossterm",

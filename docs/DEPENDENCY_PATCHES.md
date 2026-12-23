@@ -41,14 +41,11 @@ still uses unsafe code. Dependency policy rejects unknown registries and Git
 sources and retains the existing maintenance exceptions for bincode
 (`RUSTSEC-2025-0141`) and paste (`RUSTSEC-2024-0436`).
 
-## Draw Git pin
+## Drawing validation
 
-Draw 0.1.4 is pinned to Git revision `d1462b179163334e2ce14c5575d32aa46d578cb7`,
-which adds finite-geometry validation and the transactional item APIs used by
-`clin draw`. Cargo packaging replaces the Git dependency with registry 0.1.4,
-which lacks them, so a Draw registry release carrying these APIs is required
-before crates.io packaging; then replace the pin and remove `allow-git` from
-`deny.toml`.
+Draw 0.1.5 provides finite-geometry validation and the transactional item APIs
+used by `clin draw`. Both local builds and Cargo packages use the registry
+release, so packaging no longer substitutes a version without these checks.
 
 ## Date and calendar dependencies
 
