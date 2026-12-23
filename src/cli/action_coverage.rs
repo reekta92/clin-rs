@@ -413,7 +413,7 @@ const REGISTRY: &[(&str, Coverage)] = &[
         Config(&["ui.scrollbar_pan_mode"]),
     ),
     ("settings.scrollbars", Config(&["ui.scrollbars"])),
-    ("settings.show_all_files", Config(&["list.show_all_files"])),
+    ("settings.show_all_files", Config(&["list.file_extensions"])),
     ("settings.show_file_size", Config(&["list.show_file_size"])),
     (
         "settings.show_hidden_files",

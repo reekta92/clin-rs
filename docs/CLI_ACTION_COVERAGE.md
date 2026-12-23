@@ -146,7 +146,7 @@ purge; that UI is not represented by the action registry.
 | registry | `settings.preview_pane` | `config set` / `config unset`: `list.preview_enabled` |
 | registry | `settings.scrollbar_pan_mode` | `config set` / `config unset`: `ui.scrollbar_pan_mode` |
 | registry | `settings.scrollbars` | `config set` / `config unset`: `ui.scrollbars` |
-| registry | `settings.show_all_files` | `config set` / `config unset`: `list.show_all_files` |
+| registry | `settings.show_all_files` | `config set` / `config unset`: `list.file_extensions` |
 | registry | `settings.show_file_size` | `config set` / `config unset`: `list.show_file_size` |
 | registry | `settings.show_hidden_files` | `config set` / `config unset`: `list.show_hidden_files` |
 | registry | `settings.smart_folders` | `config set` / `config unset`: `features.smart_folders` |
