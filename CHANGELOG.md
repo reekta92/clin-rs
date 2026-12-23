@@ -2,6 +2,26 @@
 
 All notable changes to clin are documented in this file.
 
+## [1.0.0] - 2026-12-23
+
+### Added
+
+- CLI rework (#320)
+
+### Fixed
+
+- Show the editor when a note opens from an expanded preview (#330)
+- Keep highlighting on the text after PageUp and PageDown (#329)
+- Bump rquickjs to 0.15.0 for RUSTSEC-2026-0709
+
+### Build
+
+- Bump cachix/install-nix-action from 32.1.0 to 32.1.1 (#321)
+- Bump rand from 0.10.4 to 0.10.5 (#322)
+- Bump trash from 5.4.0 to 5.4.2 (#324)
+- Bump which from 8.0.6 to 8.0.7 (#325)
+- Bump tokio from 1.54.1 to 1.54.2 (#326)
+- Bump serde from 1.0.229 to 1.0.230 (#316)
 ## [0.14.3] - 2026-12-08
 
 ### Added
@@ -25,6 +45,10 @@ All notable changes to clin are documented in this file.
 - Bump cachix/install-nix-action from 31.11.5 to 32.1.0 (#296)
 - Bump toml_edit (#301)
 - Bump lru from 0.19.0 to 0.19.2 (#298)
+
+### Release
+
+- V0.14.3
 ## [0.14.2] - 2026-11-23
 
 ### Added
