@@ -1104,7 +1104,7 @@ fn coverage_document_matches_the_exhaustive_inventory() {
             describe(*coverage)
         ));
     }
-    let document = include_str!("../../docs/CLI_ACTION_COVERAGE.md");
+    let document = include_str!("../../docs/CLI_ACTION_COVERAGE.md").replace("\r\n", "\n");
     let actual = document
         .split_once("<!-- inventory:start -->\n")
         .unwrap()
