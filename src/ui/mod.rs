@@ -1199,10 +1199,8 @@ pub fn draw_ui(frame: &mut Frame, app: &mut App, focus: EditFocus) {
                 name.trim()
             };
             let stem = app.storage.note_file_stem_from_title(name);
-            let initial = Path::new(&popup.folder).join(app.storage.new_note_id());
-            let target = app
-                .storage
-                .unique_note_id(&stem, ext, &initial.to_string_lossy());
+            let initial = app.storage.new_note_id_in(&popup.folder);
+            let target = app.storage.unique_note_id(&stem, ext, &initial);
             let preview = format!(
                 "Will create: {}",
                 crate::fsutil::sanitize_for_terminal(&target)

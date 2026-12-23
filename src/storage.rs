@@ -1232,11 +1232,10 @@ impl Storage {
         let mut note = self.load_note(id)?;
         note.title = format!("{} (Copy)", note.title);
         note.updated_at = crate::ui::now_unix_secs();
-        let initial = Path::new(target_folder).join(format!("{}.{}", self.new_note_id(), ext));
-        let initial = initial.to_str().context("invalid duplicate folder")?;
-        self.document_path(initial)?;
+        let initial = format!("{}.{ext}", self.new_note_id_in(target_folder));
+        self.document_path(&initial)?;
         let target =
-            self.unique_note_id(&self.note_file_stem_from_title(&note.title), ext, initial);
+            self.unique_note_id(&self.note_file_stem_from_title(&note.title), ext, &initial);
         let source = self.note_source(&target, &note)?;
         let path = self.document_path(&target)?;
         let _guard = self.write_guard()?;
@@ -1398,6 +1397,16 @@ impl Storage {
 
     pub fn new_note_id(&self) -> String {
         Uuid::new_v4().to_string()
+    }
+
+    // Vault IDs use forward slashes even on Windows.
+    pub(crate) fn new_note_id_in(&self, folder: &str) -> String {
+        let id = self.new_note_id();
+        if folder.is_empty() {
+            id
+        } else {
+            format!("{folder}/{id}")
+        }
     }
 
     pub fn move_note(&mut self, id: &str, new_folder: &str) -> Result<String> {

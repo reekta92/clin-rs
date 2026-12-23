@@ -593,11 +593,10 @@ impl Storage {
             .and_then(|s| s.to_str())
             .context("document has no filename")?;
         let preferred = format!("{stem} (Copy)");
-        let initial = Path::new(folder).join(format!("{}.{}", self.new_note_id(), ext));
-        let initial = initial.to_str().context("invalid target folder")?;
+        let initial = format!("{}.{ext}", self.new_note_id_in(folder));
         // Validate before collision probing, which uses the legacy note-path helper.
-        self.document_path(initial)?;
-        let target_id = self.unique_note_id(&preferred, ext, initial);
+        self.document_path(&initial)?;
+        let target_id = self.unique_note_id(&preferred, ext, &initial);
         let target = self.document_path(&target_id)?;
         fs::create_dir_all(target.parent().context("document has no parent")?)?;
         let bytes = fs::read(source).context("failed to read source document")?;
@@ -767,7 +766,7 @@ mod tests {
         storage.save_document(&snapshot, original).unwrap();
         assert!(storage.create_document("data.base", "overwrite").is_err());
         let copy = storage.duplicate_note("data.base", "copies").unwrap();
-        assert!(copy.ends_with(".base"));
+        assert_eq!(copy, "copies/data (Copy).base");
         assert_eq!(fs::read_to_string(dir.path().join(copy)).unwrap(), original);
         let renamed = storage.rename_note("data.base", "Renamed").unwrap();
         assert_eq!(renamed, "Renamed.base");
