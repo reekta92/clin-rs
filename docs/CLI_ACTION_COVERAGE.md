@@ -283,12 +283,15 @@ purge; that UI is not represented by the action registry.
 | keybind | `edit.go_to_line` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
 | keybind | `edit.insert_date` | Excluded — Unsaved buffer: text, clipboard, or setup draft state; publish explicit saved payloads instead. |
 | keybind | `edit.insert_image_from_file` | `attachments add`, `notes append` — Explicit file input and Markdown link. |
+| keybind | `edit.insert_link` | Excluded — Unsaved buffer: text, clipboard, or setup draft state; publish explicit saved payloads instead. |
 | keybind | `edit.insert_tab` | Excluded — Unsaved buffer: text, clipboard, or setup draft state; publish explicit saved payloads instead. |
 | keybind | `edit.manage_subnotes` | `subnotes list`, `subnotes get`, `subnotes create`, `subnotes replace`, `subnotes delete` — Explicit saved subnotes; manager UI state is excluded. |
 | keybind | `edit.move_to_bottom` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
 | keybind | `edit.move_to_top` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
+| keybind | `edit.next_heading` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
 | keybind | `edit.paste` | Excluded — Unsaved buffer: text, clipboard, or setup draft state; publish explicit saved payloads instead. |
 | keybind | `edit.paste_image` | `attachments add`, `notes append` — Explicit file input and Markdown link; clipboard state is excluded. |
+| keybind | `edit.prev_heading` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
 | keybind | `edit.preview_link` | Excluded — Session: active view, focus, navigation, or popup state; live TUI/IPC is outside scope. |
 | keybind | `edit.preview_page_down` | Excluded — Viewport: pan, zoom, grid, preview, or transient rendering state. |
 | keybind | `edit.preview_page_up` | Excluded — Viewport: pan, zoom, grid, preview, or transient rendering state. |

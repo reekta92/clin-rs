@@ -574,12 +574,15 @@ fn edit(action: EditAction) -> Coverage {
         | EditAction::Paste
         | EditAction::DeleteWord
         | EditAction::DeleteNextWord
-        | EditAction::InsertDate => Excluded(BUFFER),
+        | EditAction::InsertDate
+        | EditAction::InsertLink => Excluded(BUFFER),
         EditAction::Undo | EditAction::Redo => Excluded(UNDO),
         EditAction::MoveToTop
         | EditAction::MoveToBottom
         | EditAction::Find
-        | EditAction::GoToLine => Excluded(CURSOR),
+        | EditAction::GoToLine
+        | EditAction::NextHeading
+        | EditAction::PrevHeading => Excluded(CURSOR),
         EditAction::ToggleMarkdownPreview => Config(&["editor.preview_enabled"]),
         EditAction::ToggleMermaidRendering
         | EditAction::TogglePreviewFullscreen
