@@ -37,13 +37,7 @@ pub(crate) fn render_editor_widget(
     );
     {
         let show_ln = app.editor_show_line_numbers();
-        let (r, c) = super::refresh_editor_document_viewport(
-            &app.editor.body,
-            app.editor.body_viewport_row,
-            app.editor.body_viewport_col,
-            area,
-            show_ln,
-        );
+        let (r, c) = super::refresh_editor_document_viewport(&app.editor.body);
         app.editor.body_viewport_row = r;
         app.editor.body_viewport_col = c;
         let width = app.editor.body.inner_rect(area).width;
@@ -228,13 +222,7 @@ pub fn draw_edit_view(frame: &mut Frame, app: &mut App, focus: EditFocus) {
                 Rect::new(title_rect.right(), title_rect.y, icon_width, 1),
             );
         }
-        let (row, col) = crate::ui::refresh_textarea_viewport(
-            &app.editor.title_editor,
-            app.editor.title_viewport_row,
-            app.editor.title_viewport_col,
-            title_rect,
-            false,
-        );
+        let (row, col) = crate::ui::refresh_textarea_viewport(&app.editor.title_editor);
         app.editor.title_viewport_row = row;
         app.editor.title_viewport_col = col;
         app.editor.header_title_rect = title_rect;
@@ -285,9 +273,7 @@ pub fn draw_edit_view(frame: &mut Frame, app: &mut App, focus: EditFocus) {
         if app.config.ui.scrollbars && !(app.zen_mode && app.config.editor.zen_hide_scrollbar) {
             let content_len = app.editor.body.lines().len();
             // The editor block uses Padding::new(0, 2, 1, 0), so the textarea
-            // renders height-1 rows. Match refresh_textarea_viewport
-            // (src/ui/mod.rs:1516), which derives visible rows from
-            // block.inner(area).
+            // renders height-1 rows: the rows of block.inner(area).
             let viewport_len = editor_container.height.saturating_sub(1) as usize;
             let meta = crate::ui::scrollbar::ScrollbarMeta {
                 track: crate::ui::scrollbar::pane_track(editor_container, splitter_area),

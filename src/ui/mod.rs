@@ -2021,56 +2021,18 @@ pub fn pick_file(filter_name: &str, filter_ext: &str) -> Result<Option<String>> 
     Ok(None)
 }
 
-/// Replicate ratatui-textarea 0.9.2's viewport auto-scroll math (widget.rs
-/// `next_scroll_top` + `scroll_top_col`) so we can track the viewport offset
-/// in O(1) without Debug-formatting the entire textarea on every mouse event.
-/// `prev_*` are the cached offsets from the previous frame; returns the new ones.
-pub fn refresh_textarea_viewport(
-    textarea: &TextArea,
-    prev_row: u16,
-    prev_col: u16,
-    area: Rect,
-    line_numbers: bool,
-) -> (u16, u16) {
-    fn next_top(prev_top: u16, cursor: u16, len: u16) -> u16 {
-        if cursor < prev_top {
-            cursor
-        } else if prev_top.saturating_add(len) <= cursor {
-            cursor + 1 - len
-        } else {
-            prev_top
-        }
-    }
-    let inner = textarea.block().map(|b| b.inner(area)).unwrap_or(area);
-    if inner.width == 0 || inner.height == 0 {
-        return (prev_row, prev_col);
-    }
-    let sc = textarea.screen_cursor();
-    let row = next_top(prev_row, sc.row as u16, inner.height);
-
-    // Column math mirrors scroll_top_col: the line-number gutter shifts the
-    // effective cursor column used for horizontal auto-scroll.
-    let mut col_cursor = sc.col as u16;
-    if line_numbers {
-        let lnum = textarea.lines().len().to_string().len() as u16 + 2; // digits + 2 margins
-        if col_cursor <= lnum {
-            col_cursor = col_cursor.saturating_mul(2);
-        } else {
-            col_cursor = col_cursor.saturating_add(lnum);
-        }
-    }
-    let col = next_top(prev_col, col_cursor, inner.width);
-    (row, col)
+/// The viewport offset the textarea used for the frame it just drew. Call it
+/// right after rendering. Reading the offset ratatui-textarea stored while
+/// drawing also covers the scrolls it makes by itself (PageUp and PageDown),
+/// which a copy of its cursor based auto-scroll math cannot see.
+pub fn refresh_textarea_viewport(textarea: &TextArea) -> (u16, u16) {
+    textarea.scroll_offset()
 }
 
 pub(crate) fn refresh_editor_document_viewport(
     document: &crate::editor_document::EditorDocument,
-    prev_row: u16,
-    prev_col: u16,
-    area: Rect,
-    line_numbers: bool,
 ) -> (u16, u16) {
-    refresh_textarea_viewport(document.textarea(), prev_row, prev_col, area, line_numbers)
+    refresh_textarea_viewport(document.textarea())
 }
 
 /// Fallback: parse viewport from Debug output. Used by popup/pinstar textareas that
