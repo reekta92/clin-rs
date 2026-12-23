@@ -556,6 +556,42 @@ mod tests {
         (dir, storage)
     }
     #[test]
+    fn rollback_reports_publication_truthfully_and_preserves_external_conflicts() -> Result<()> {
+        for conflict in [false, true] {
+            let (vault, storage) = vault();
+            std::fs::write(vault.path().join("a.md"), "original")?;
+            let before = storage.load_document("a.md")?;
+            let _guard = storage.write_guard()?;
+            let journal =
+                storage.begin_document_transaction(&[(before.clone(), "updated".into())])?;
+            let after = storage.save_document_locked(&before, "updated")?;
+            if conflict {
+                std::fs::write(vault.path().join("a.md"), "external")?;
+            }
+            let mut error =
+                OperationError::new(ErrorCode::PartialCompletion, "directory sync failed");
+            error.details = serde_json::json!({"published": true});
+            let error = storage
+                .abort_document_changes(
+                    vec![DocumentChange { before, after }],
+                    journal,
+                    error.into(),
+                    false,
+                )
+                .unwrap_err();
+            let failure = error.downcast_ref::<OperationError>().unwrap();
+            assert_eq!(failure.code, ErrorCode::PartialCompletion);
+            assert_eq!(failure.details["published"], conflict);
+            assert_eq!(storage.pending_document_recovery()?, conflict);
+            assert_eq!(
+                storage.load_document("a.md")?.source(),
+                if conflict { "external" } else { "original" }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_bulk_recovers_exact_public_bytes_from_private_record() {
         let (dir, storage) = vault();
         let a = storage.create_document("a.md", "original a").unwrap();

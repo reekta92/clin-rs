@@ -328,45 +328,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rollback_reports_publication_truthfully_and_preserves_external_conflicts() -> Result<()> {
-        for conflict in [false, true] {
-            let (vault, storage) = super::super::tests::vault();
-            std::fs::write(vault.path().join("a.md"), "original")?;
-            let before = storage.load_document("a.md")?;
-            let _guard = storage.write_guard()?;
-            let journal =
-                storage.begin_document_transaction(&[(before.clone(), "updated".into())])?;
-            let after = storage.save_document_locked(&before, "updated")?;
-            if conflict {
-                std::fs::write(vault.path().join("a.md"), "external")?;
-            }
-            let mut error =
-                OperationError::new(ErrorCode::PartialCompletion, "directory sync failed");
-            error.details = serde_json::json!({"published": true});
-            let error = abort(
-                &storage,
-                Transaction {
-                    changes: vec![Change { before, after }],
-                    moves: Vec::new(),
-                },
-                journal,
-                error.into(),
-                false,
-            )
-            .unwrap_err();
-            let failure = error.downcast_ref::<OperationError>().unwrap();
-            assert_eq!(failure.code, ErrorCode::PartialCompletion);
-            assert_eq!(failure.details["published"], conflict);
-            assert_eq!(storage.pending_document_recovery()?, conflict);
-            assert_eq!(
-                storage.load_document("a.md")?.source(),
-                if conflict { "external" } else { "original" }
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
     fn saved_bulk_edits_share_one_writer_and_preflight_all_targets() -> Result<()> {
         let (vault, storage) = super::super::tests::vault();
         for path in ["a.md", "b.md"] {
