@@ -126,6 +126,21 @@ fn occurrence_ranges_are_half_open_and_timed_events_retain_instants() {
 }
 
 #[test]
+fn occurrence_limit_distinguishes_full_and_truncated_series() {
+    for count in [4096, 4097] {
+        let source = document(&format!(
+            "BEGIN:VEVENT\r\nUID:limit\r\nDTSTART:20261001T120000Z\r\nRRULE:FREQ=MINUTELY;COUNT={count}\r\nEND:VEVENT\r\n"
+        ));
+        let result = ical::occurrences(&source, "limit", date("2026-09-30"), date("2026-10-06"));
+        if count == 4096 {
+            assert_eq!(result.unwrap().len(), count);
+        } else {
+            assert!(result.unwrap_err().to_string().contains("4096"));
+        }
+    }
+}
+
+#[test]
 fn occurrence_totals_are_bounded_across_resources() {
     let source = document(
         "BEGIN:VEVENT\r\nUID:many\r\nDTSTART:20261001T120000Z\r\nDTEND:20261001T130000Z\r\nRRULE:FREQ=MINUTELY;COUNT=4000\r\nEND:VEVENT\r\n",

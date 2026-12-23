@@ -68,7 +68,7 @@ View tabs and dates also accept clicks. Scroll selects events; in Day it scrolls
 
 Supported data includes VEVENT, all-day and timed events, RRULE/RDATE/EXDATE, moved/cancelled recurrence overrides, and IANA timezone names. Unknown event properties, attendees, alarms, and VTIMEZONE components are retained during editing and export. Clin does not send invitations or execute alarms.
 
-Edits and deletes apply to the whole series. Changing time/repeat on a series with exceptions is refused; descriptive fields remain editable. VTODO/VJOURNAL import, custom non-IANA timezone evaluation, and `RANGE=THISANDFUTURE` are unsupported. Unsupported remote sources stay stored with a visible warning and remain exportable. Expansion is bounded to 4096 instances per query; very dense or long-running recurrence may hit the limit. Import/HTTP/export documents are limited to 16 MiB and the local store to 64 MiB.
+Edits and deletes apply to the whole series. Changing time/repeat on a series with exceptions is refused; descriptive fields remain editable. VTODO/VJOURNAL import, custom non-IANA timezone evaluation, and `RANGE=THISANDFUTURE` are unsupported. Unsupported remote sources stay stored with a visible warning and remain exportable. Expansion is bounded to 4,096 occurrences per series and 10,000 across all series per query. A series exceeding its limit is skipped with a warning; narrow the date range to retrieve it. Import/HTTP/export documents are limited to 16 MiB and the local store to 64 MiB.
 
 ## CalDAV
 

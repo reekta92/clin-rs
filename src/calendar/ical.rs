@@ -404,7 +404,13 @@ pub fn occurrences(
     let system = TimeZone::system();
     let lower = system.to_timestamp(from.at(0, 0, 0, 0))?;
     let upper = system.to_timestamp(until.at(0, 0, 0, 0))?;
-    let expanded = doc.expand_dates_between(&system, lower, upper, 4096);
+    // The expander silently truncates at its limit. Probe one extra instance.
+    const MAX_OCCURRENCES: usize = 4096;
+    let expanded = doc.expand_dates_between(&system, lower, upper, MAX_OCCURRENCES + 1);
+    ensure!(
+        expanded.events.len() <= MAX_OCCURRENCES,
+        "Calendar series exceeds {MAX_OCCURRENCES} occurrences; narrow the date range"
+    );
     ensure!(
         expanded.errors.is_empty(),
         "Calendar recurrence expansion failed: {:?}",
