@@ -26,7 +26,11 @@ http.createServer(async (req, res) => {
   }
   state.writes ??= 0;
   state.config = { ...defaults, ...state.config };
-  const send = (status, body = "", headers = {}) => { if (!res.destroyed) { res.writeHead(status, headers); res.end(body); } };
+  const send = (status, body = "", headers = {}) => {
+    if (res.destroyed) return;
+    res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", ...headers });
+    res.end(body);
+  };
   if (req.method === "POST" && path === "/__reset") return send(204);
   if (req.method === "GET" && path === "/__state") return send(200, JSON.stringify(state), { "Content-Type": "application/json" });
   if (req.method === "POST" && path === "/__configure") {
@@ -38,8 +42,8 @@ http.createServer(async (req, res) => {
       state.config = { ...state.config, ...changes };
       await pm.state.set("caldav.data", state);
       return send(204);
-    } catch (error) {
-      return send(400, JSON.stringify({ error: error.message }), { "Content-Type": "application/json" });
+    } catch {
+      return send(400, JSON.stringify({ error: "Invalid CalDAV fixture configuration" }), { "Content-Type": "application/json" });
     }
   }
   if (req.method === "POST" && path === "/__fail") { state.fail = true; await pm.state.set("caldav.data", state); return send(204); }
@@ -65,7 +69,7 @@ http.createServer(async (req, res) => {
   }
   if (req.method === "REPORT" && path === "/calendars/default/") {
     if (req.headers.depth !== "1") return respond(400, "Depth: 1 required");
-    return xml(multistatus(Object.entries(state.events).map(([href, event]) => properties(href, `<d:getetag>${escapeXml(event.etag)}</d:getetag><c:calendar-data><![CDATA[${event.source}]]></c:calendar-data>`))));
+    return xml(multistatus(Object.entries(state.events).map(([href, event]) => properties(href, `<d:getetag>${escapeXml(event.etag)}</d:getetag><c:calendar-data><![CDATA[${event.source.replaceAll("]]>", "]]]]><![CDATA[>")}]]></c:calendar-data>`))));
   }
   if (path.startsWith("/calendars/default/") && path.endsWith(".ics")) {
     const href = `${prefix}${path}`;
