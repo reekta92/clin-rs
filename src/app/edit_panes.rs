@@ -123,6 +123,36 @@ impl App {
         }
     }
 
+    /// Jump cursor to the next (`forward == true`) or previous (`forward == false`)
+    /// Markdown heading in the editor body. Returns `true` if the cursor moved.
+    pub fn jump_heading(&mut self, forward: bool) -> bool {
+        self.rebuild_outline();
+        let current_line = self.editor.body.cursor().row + 1;
+        let target = if forward {
+            self.editor
+                .outline_nodes
+                .iter()
+                .find(|n| n.line > current_line)
+                .map(|n| n.line)
+        } else {
+            self.editor
+                .outline_nodes
+                .iter()
+                .rev()
+                .find(|n| n.line < current_line)
+                .map(|n| n.line)
+        };
+        let Some(line) = target else {
+            return false;
+        };
+        let row = line.saturating_sub(1).min(u16::MAX as usize) as u16;
+        self.editor
+            .body
+            .move_cursor(ratatui_textarea::CursorMove::Jump(row, 0));
+        self.request_editor_preview_update();
+        true
+    }
+
     /// Outgoing/Forward links AND Incoming/Backlinks.
     pub fn compute_links(&self) -> Vec<LinkItem> {
         // Source handoff must not reuse catalog resolution that can include encrypted notes.
@@ -333,5 +363,73 @@ impl App {
 
     pub fn close_link_preview(&mut self) {
         self.editor.link_preview = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor_document::EditorDocument;
+    use crate::keybinds::{EditAction, KeyMatcher, Keybinds, MatchOutcome};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn jump_heading_moves_between_headings_and_skips_code_fences() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::storage::Storage {
+            data_dir: dir.path().to_path_buf(),
+            config_dir: dir.path().to_path_buf(),
+            notes_dir: dir.path().to_path_buf(),
+            templates_dir: dir.path().to_path_buf(),
+            skip_dir_patterns: Vec::new(),
+            frontmatter_policy: crate::frontmatter::WritePolicy::default(),
+        };
+        let mut app = App::new(storage).unwrap();
+        let doc = "intro\n# First\nbody\n```\n# Not a heading\n```\n## Second\nend\n### Third";
+        app.editor.body = EditorDocument::from_text(doc);
+        assert_eq!(app.editor.body.cursor().row, 0);
+
+        assert!(app.jump_heading(true));
+        assert_eq!(app.editor.body.cursor().row, 1);
+
+        assert!(app.jump_heading(true));
+        assert_eq!(app.editor.body.cursor().row, 6);
+
+        assert!(app.jump_heading(true));
+        assert_eq!(app.editor.body.cursor().row, 8);
+
+        assert!(!app.jump_heading(true));
+        assert_eq!(app.editor.body.cursor().row, 8);
+
+        assert!(app.jump_heading(false));
+        assert_eq!(app.editor.body.cursor().row, 6);
+
+        assert!(app.jump_heading(false));
+        assert_eq!(app.editor.body.cursor().row, 1);
+
+        assert!(!app.jump_heading(false));
+        assert_eq!(app.editor.body.cursor().row, 1);
+    }
+
+    #[test]
+    fn go_to_line_is_reachable_without_ctrl_g_prefix_conflict() {
+        let kb = Keybinds::default();
+        let mut matcher = KeyMatcher::new();
+
+        let alt_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT);
+        assert_eq!(
+            matcher.resolve(alt_g, &kb.edit, true, false),
+            MatchOutcome::Matched(EditAction::GoToLine, None)
+        );
+
+        let ctrl_g = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert_eq!(
+            matcher.resolve(ctrl_g, &kb.edit, true, false),
+            MatchOutcome::Pending
+        );
+        assert_eq!(
+            matcher.resolve(ctrl_g, &kb.edit, true, false),
+            MatchOutcome::Matched(EditAction::GoToLine, None)
+        );
     }
 }

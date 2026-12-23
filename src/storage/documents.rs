@@ -65,6 +65,12 @@ pub(crate) fn check_source_revision(actual: &str, expected: &str) -> Result<()> 
 }
 
 #[derive(Clone, Debug)]
+pub struct DocumentChange {
+    pub before: DocumentSnapshot,
+    pub after: DocumentSnapshot,
+}
+
+#[derive(Clone, Debug)]
 pub struct DocumentSnapshot {
     id: String,
     source: std::sync::Arc<str>,
@@ -476,7 +482,7 @@ impl Storage {
             self.apply_public_file_moves(&plans, &cancelled)?;
         } else {
             let _guard = self.write_guard()?;
-            self.relocate_note_locked(id, &target_id)?;
+            self.relocate_note_locked(id, &target_id, None)?;
         }
         Ok(target_id)
     }
@@ -498,7 +504,7 @@ impl Storage {
     ) -> Result<DocumentSnapshot> {
         let current = self.load_document(baseline.id())?;
         current.check_revision(&baseline.revision())?;
-        if let Err(error) = self.relocate_note_locked(baseline.id(), destination) {
+        if let Err(error) = self.relocate_note_locked(baseline.id(), destination, None) {
             if !self.document_path(baseline.id())?.try_exists()?
                 && self.document_path(destination)?.try_exists()?
             {

@@ -1,5 +1,6 @@
 mod builtin;
 mod cache;
+pub(crate) mod rename_links;
 mod source_highlight;
 pub(crate) mod structure;
 mod style;
@@ -34,6 +35,7 @@ pub(crate) struct MdRenderOpts {
     pub wrap_indicator: bool,
     pub link_url_max: usize,
     pub is_todo_txt: bool,
+    pub image_preview_rows: usize,
 }
 
 impl Default for MdRenderOpts {
@@ -49,6 +51,7 @@ impl Default for MdRenderOpts {
             wrap_indicator: false,
             link_url_max: 80,
             is_todo_txt: false,
+            image_preview_rows: crate::config::ImageConfig::default().preview_rows as usize,
         }
     }
 }
@@ -71,6 +74,7 @@ impl MdRenderOpts {
             wrap_indicator: config.core.preview_wrap_indicator,
             link_url_max: config.core.link_url_max_length,
             is_todo_txt: id.is_some_and(|s| s.ends_with("todo.txt")),
+            image_preview_rows: config.image.preview_rows as usize,
         }
     }
 }
@@ -153,7 +157,7 @@ impl MarkdownRenderer {
     pub(crate) fn base_content(&self) -> Option<(u64, Arc<str>)> {
         self.current_key
             .as_ref()
-            .map(|key| (key.fingerprint, key.content.clone()))
+            .map(|key| (key.content_fingerprint, key.content.clone()))
     }
 
     pub(crate) fn resize_base_slots(&mut self, heights: &[usize]) -> bool {

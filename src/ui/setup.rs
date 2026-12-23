@@ -764,6 +764,7 @@ pub fn draw_setup_view(frame: &mut Frame, app: &mut App) {
             wrap_indicator: false,
             link_url_max: 80,
             is_todo_txt: false,
+            image_preview_rows: crate::config::ImageConfig::default().preview_rows as usize,
         };
 
         let next_key = crate::setup::SetupPreviewKey {

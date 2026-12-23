@@ -657,10 +657,18 @@ fn crowded_footers_drop_version_before_shortcuts_or_status() {
     for style in HintBarStyle::ALL {
         app.app_theme.hint_bar_style = style;
         for view in [ViewMode::List, ViewMode::Edit, ViewMode::Help] {
-            for (width, watermark) in [(80, false), (180, true)] {
-                let mut ctx = crate::statusline::StatuslineContext::for_view(&app, view);
+            let mut ctx = crate::statusline::StatuslineContext::for_view(&app, view);
+            ctx.hints = Some(vec![Span::raw("Useful shortcuts ".repeat(4))]);
+            let (left, right) = crate::statusline::render_footer(
+                &ctx,
+                &app.config.statusline,
+                view,
+                &app.app_theme,
+            );
+            // Release versions and hint styles change the footer's natural width.
+            let full_width = u16::try_from(left.width() + right.unwrap().width()).unwrap();
+            for (width, watermark) in [(full_width - 1, false), (full_width, true)] {
                 ctx.area = Some(Rect::new(0, 0, width, 1));
-                ctx.hints = Some(vec![Span::raw("Useful shortcuts ".repeat(4))]);
                 let (left, right) = crate::statusline::render_footer(
                     &ctx,
                     &app.config.statusline,
@@ -720,7 +728,7 @@ fn confirmation_hover_and_clicks_match_only_the_visible_buttons() {
     let area = Rect::new(0, 0, 120, 32);
     app.show_confirm(crate::popups::ConfirmAction::QuitApp);
     let popup = app.popups.confirm.as_mut().unwrap();
-    let (chunks, buttons) = crate::ui::confirm_popup_layout(area, &popup.confirm_label, true);
+    let (chunks, buttons) = crate::ui::confirm_popup_layout(area, popup, true);
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
     terminal
         .draw(|frame| {
@@ -1421,7 +1429,7 @@ fn calendar_dialogs_share_chrome_and_help_remains_reachable() {
     for (width, height) in [(80, 24), (120, 40), (40, 12)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let area = Rect::new(0, 0, width, height);
-        let mut view = crate::calendar::view::View::new(chrono::Local::now().date_naive());
+        let mut view = crate::calendar::view::View::new(jiff::Zoned::now().date());
         view.dialog = Some(crate::calendar::view::Dialog::Help);
         terminal
             .draw(|frame| {

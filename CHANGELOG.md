@@ -2,6 +2,106 @@
 
 All notable changes to clin are documented in this file.
 
+## [0.14.3] - 2026-12-08
+
+### Added
+
+- Add heading jump shortcuts and resolve Ctrl+g go-to-line conflict (#312)
+- Add searchable wikilink picker and auto-closing pairs (#313)
+
+### Fixed
+
+- Avoid duplicate frontmatter and support [frontmatter] section (#311)
+- Fall back to create_new when hard links are unsupported (#309)
+- Reserve preview rows for local images so overlays do not hide text (#310)
+
+### Miscellaneous
+
+- Update serde_json and pin-project-lite for advisories (#314)
+
+### Build
+
+- Bump clap from 4.6.8 to 4.6.10 (#300)
+- Bump cachix/install-nix-action from 31.11.5 to 32.1.0 (#296)
+- Bump toml_edit (#301)
+- Bump lru from 0.19.0 to 0.19.2 (#298)
+## [0.14.2] - 2026-11-23
+
+### Added
+
+- Confirmation popup for renaming links
+
+### Documentation
+
+- Simplify README and link detailed guides (#238)
+
+### Fixed
+
+- Update url to 2.5.9 (#292)
+- Sync titles and offer link updates on rename (#287)
+- Honor file extension overrides across vault updates (#288)
+- Collapse content matches from child rows (#289)
+- Reuse embedded Bases state during transforms (#290)
+- Migrate Clin off Chrono (#291)
+
+### Miscellaneous
+
+- ROADMAP update
+- ROADMAP update
+
+### Build
+
+- Bump clap from 4.6.7 to 4.6.8 (#286)
+- Bump rand from 0.10.3 to 0.10.4 (#285)
+- Bump uuid from 1.29.2 to 1.29.3 (#283)
+- Bump cachix/install-nix-action from 31.11.4 to 31.11.5 (#281)
+- Bump notify from 8.2.1 to 8.2.2 (#282)
+- Bump cachix/install-nix-action from 31.11.3 to 31.11.4 (#274)
+- Bump signal-hook from 0.4.5 to 0.4.6 (#275)
+- Bump trash from 5.2.9 to 5.3.0 (#276)
+- Bump ratatui-textarea from 0.9.3 to 0.9.4 (#277)
+- Bump uuid from 1.29.0 to 1.29.2 (#278)
+- Bump yaml-edit from 0.3.2 to 0.3.6 (#264)
+- Bump toml from 1.1.8+spec-1.1.0 to 1.2.0+spec-1.1.0 (#265)
+
+### Release
+
+- V0.14.2
+## [0.14.1] - 2026-11-06
+
+### Fixed
+
+- Use GitHub token for wiki sync (#260)
+- Set 60hz render limit (#259)
+
+### Release
+
+- V0.14.1
+## [0.14.0] - 2026-11-06
+
+### Added
+
+- Expand native Mermaid previews (#254)
+
+### Fixed
+
+- Use job token unless discussions need bot credentials (#258)
+- Make footer width test independent of version (#257)
+- Preserve source overrides and use version check hook (#255)
+- Restore reproducible builds and package checks (#253)
+- Add office document icons (#245) (#246)
+
+### Build
+
+- Bump notify from 8.2.0 to 8.2.1 (#251)
+- Bump tokio from 1.53.3 to 1.54.1 (#250)
+- Bump uuid from 1.28.0 to 1.29.0 (#249)
+- Bump icalendar from 0.17.15 to 0.17.17 (#248)
+- Bump unicode-width from 0.2.2 to 0.2.3 (#247)
+
+### Release
+
+- V0.14.0
 ## [0.14.0-rc.2] - 2026-10-28
 
 ### Added
@@ -36,6 +136,10 @@ All notable changes to clin are documented in this file.
 ### Build
 
 - Bump lru from 0.18.5 to 0.19.0 (#226)
+
+### Release
+
+- V0.14.0-rc.2
 ## [0.14.0-rc.1] - 2026-10-24
 
 ### Fixed

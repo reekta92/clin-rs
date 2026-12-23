@@ -345,7 +345,7 @@ pub struct ListConfig {
     #[serde(default)]
     pub show_hidden_files: bool,
     #[serde(default)]
-    pub show_all_files: bool,
+    pub file_extensions: Vec<String>,
     #[serde(default)]
     pub skip_dirs: Vec<String>,
     pub folders_first: bool,
@@ -380,7 +380,7 @@ impl Default for ListConfig {
             inline_info: true,
             pinned_on_top: false,
             show_hidden_files: false,
-            show_all_files: false,
+            file_extensions: Vec::new(),
             skip_dirs: Vec::new(),
             folders_first: true,
             calendar_position: CalendarPosition::default(),
@@ -440,6 +440,7 @@ pub struct EditorConfig {
     pub extended_markdown_features: bool,
     pub soft_wrap: bool,
     pub copy_on_select: bool,
+    pub auto_close_pairs: bool,
     pub text_align: TextAlignment,
     pub zen_padding_percent: u16,
 }
@@ -463,6 +464,7 @@ impl Default for EditorConfig {
             extended_markdown_features: true,
             soft_wrap: false,
             copy_on_select: true,
+            auto_close_pairs: true,
             text_align: TextAlignment::default(),
             zen_padding_percent: 15,
         }

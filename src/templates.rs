@@ -16,7 +16,7 @@ pub fn is_folder_template_config(path: &Path) -> bool {
 }
 
 use anyhow::{Context, Result};
-use chrono::Local;
+use jiff::Zoned;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +26,10 @@ pub struct Template {
     #[serde(default)]
     pub title: TitleConfig,
 
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub frontmatter: toml::Table,
+
+    #[serde(default)]
     pub content: ContentConfig,
 }
 
@@ -100,12 +104,60 @@ impl Template {
             .template
             .as_ref()
             .map(|t| vars.substitute_with(t, custom, &mut missing));
-        let content = vars.substitute_with(&self.content.template, custom, &mut missing);
+        let mut content = vars.substitute_with(&self.content.template, custom, &mut missing);
+        if !self.frontmatter.is_empty() {
+            let changes: Vec<(String, Option<serde_yaml_ng::Value>)> = self
+                .frontmatter
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        Some(toml_value_to_yaml(v, &vars, custom, &mut missing)),
+                    )
+                })
+                .collect();
+            if let Ok(merged) = crate::frontmatter::properties::edit_properties(&content, &changes)
+            {
+                content = merged;
+            }
+        }
         RenderedTemplate {
             title,
             content,
             missing_variables: missing.into_iter().collect(),
         }
+    }
+}
+
+fn toml_value_to_yaml(
+    value: &toml::Value,
+    vars: &TemplateVariables,
+    custom: &BTreeMap<String, String>,
+    missing: &mut BTreeSet<String>,
+) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::Value;
+    match value {
+        toml::Value::String(s) => Value::String(vars.substitute_with(s, custom, missing)),
+        toml::Value::Integer(i) => Value::Number((*i).into()),
+        toml::Value::Float(f) => Value::Number((*f).into()),
+        toml::Value::Boolean(b) => Value::Bool(*b),
+        toml::Value::Datetime(dt) => Value::String(dt.to_string()),
+        toml::Value::Array(items) => Value::Sequence(
+            items
+                .iter()
+                .map(|v| toml_value_to_yaml(v, vars, custom, missing))
+                .collect(),
+        ),
+        toml::Value::Table(tbl) => Value::Mapping(
+            tbl.iter()
+                .map(|(k, v)| {
+                    (
+                        Value::String(k.clone()),
+                        toml_value_to_yaml(v, vars, custom, missing),
+                    )
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -122,15 +174,15 @@ struct TemplateVariables {
 
 impl TemplateVariables {
     pub fn now() -> Self {
-        let now = Local::now();
+        let now = Zoned::now();
         Self {
-            date: now.format("%Y-%m-%d").to_string(),
-            datetime: now.format("%Y-%m-%d %H:%M").to_string(),
-            time: now.format("%H:%M").to_string(),
-            weekday: now.format("%A").to_string(),
-            year: now.format("%Y").to_string(),
-            month: now.format("%m").to_string(),
-            day: now.format("%d").to_string(),
+            date: now.strftime("%Y-%m-%d").to_string(),
+            datetime: now.strftime("%Y-%m-%d %H:%M").to_string(),
+            time: now.strftime("%H:%M").to_string(),
+            weekday: now.strftime("%A").to_string(),
+            year: now.strftime("%Y").to_string(),
+            month: now.strftime("%m").to_string(),
+            day: now.strftime("%d").to_string(),
         }
     }
 
@@ -372,6 +424,7 @@ impl crate::storage::Storage {
             title: TitleConfig {
                 template: Some("Meeting - {date}".to_string()),
             },
+            frontmatter: toml::Table::new(),
             content: ContentConfig {
                 template: r"# Meeting Notes
 
@@ -404,6 +457,7 @@ impl crate::storage::Storage {
             title: TitleConfig {
                 template: Some("Tasks - {date}".to_string()),
             },
+            frontmatter: toml::Table::new(),
             content: ContentConfig {
                 template: r"# Tasks for {weekday}, {date}
 
@@ -431,6 +485,7 @@ impl crate::storage::Storage {
             title: TitleConfig {
                 template: Some("Journal - {date}".to_string()),
             },
+            frontmatter: toml::Table::new(),
             content: ContentConfig {
                 template: r"# {weekday}, {date}
 
@@ -516,6 +571,7 @@ mod tests {
             title: TitleConfig {
                 template: Some("Title - {date}".to_string()),
             },
+            frontmatter: toml::Table::new(),
             content: ContentConfig {
                 template: "Content here".to_string(),
             },
@@ -563,6 +619,7 @@ mod tests {
             title: TitleConfig {
                 template: Some("Temp {date}".to_string()),
             },
+            frontmatter: toml::Table::new(),
             content: ContentConfig {
                 template: "Body".to_string(),
             },
@@ -574,5 +631,121 @@ mod tests {
 
         storage.delete_template("to-delete").unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn template_with_embedded_yaml_frontmatter_does_not_duplicate_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = test_storage(dir.path());
+        let mut app = crate::app::App::new(storage).unwrap();
+        let toml_src = r#"
+name = "Frontmatter Test"
+
+[title]
+template = "Test - {date}"
+
+[content]
+template = """
+---
+tags: [daily, task]
+goals: []
+book-of-today: ""
+---
+
+# Daily Routine
+
+- [ ] Example task
+"""
+"#;
+        let template: Template = toml::from_str(toml_src).unwrap();
+        app.start_note_from_template(&template, String::new());
+
+        let body = app.editor.body.snapshot();
+        assert!(
+            !body.contains("---"),
+            "editor body should not contain raw frontmatter: {body:?}"
+        );
+        assert!(body.contains("# Daily Routine"));
+
+        let prepared = app.prepare_editor_note_source().unwrap();
+        assert_eq!(
+            prepared.matches("\n---\n").count() + usize::from(prepared.starts_with("---\n")),
+            2,
+            "saved source should have exactly one YAML frontmatter block:\n{prepared}"
+        );
+        let parsed = crate::frontmatter::properties::PropertyDocument::parse(&prepared).unwrap();
+        assert_eq!(
+            parsed.properties.get("tags"),
+            Some(&serde_yaml_ng::Value::Sequence(vec![
+                serde_yaml_ng::Value::String("daily".into()),
+                serde_yaml_ng::Value::String("task".into()),
+            ]))
+        );
+        assert_eq!(
+            parsed.properties.get("goals"),
+            Some(&serde_yaml_ng::Value::Sequence(vec![]))
+        );
+        assert_eq!(
+            parsed.properties.get("book-of-today"),
+            Some(&serde_yaml_ng::Value::String(String::new()))
+        );
+        assert!(!parsed.body.contains("---"));
+    }
+
+    #[test]
+    fn template_native_frontmatter_section_renders_variables_and_saves_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = test_storage(dir.path());
+        let mut app = crate::app::App::new(storage).unwrap();
+        let toml_src = r#"
+name = "Native Frontmatter"
+
+[title]
+template = "Daily - {date}"
+
+[frontmatter]
+tags = ["daily", "task"]
+goals = []
+book-of-today = ""
+created = "{date}"
+
+[content]
+template = """
+# Daily Routine
+
+- [ ] Example task
+"""
+"#;
+        let template: Template = toml::from_str(toml_src).unwrap();
+        app.start_note_from_template(&template, String::new());
+
+        let body = app.editor.body.snapshot();
+        assert!(!body.contains("---"));
+        assert!(body.contains("# Daily Routine"));
+
+        let prepared = app.prepare_editor_note_source().unwrap();
+        let parsed = crate::frontmatter::properties::PropertyDocument::parse(&prepared).unwrap();
+        assert_eq!(
+            parsed.properties.get("tags"),
+            Some(&serde_yaml_ng::Value::Sequence(vec![
+                serde_yaml_ng::Value::String("daily".into()),
+                serde_yaml_ng::Value::String("task".into()),
+            ]))
+        );
+        assert_eq!(
+            parsed.properties.get("goals"),
+            Some(&serde_yaml_ng::Value::Sequence(vec![]))
+        );
+        assert_eq!(
+            parsed.properties.get("book-of-today"),
+            Some(&serde_yaml_ng::Value::String(String::new()))
+        );
+        let created = parsed
+            .properties
+            .get("created")
+            .and_then(serde_yaml_ng::Value::as_str)
+            .unwrap();
+        assert!(!created.contains("{date}"));
+        assert!(!parsed.body.contains("---"));
     }
 }

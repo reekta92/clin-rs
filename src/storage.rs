@@ -4,6 +4,7 @@ pub(crate) mod drafts;
 mod folders;
 pub mod metadata;
 pub mod public_moves;
+mod rename_links;
 mod write_guard;
 
 use crate::config::ClinConfig;
@@ -90,10 +91,14 @@ pub(crate) struct NoteFileEntry {
     pub stamp: FileStamp,
 }
 
-enum VaultScanPolicy {
+enum VaultScanPolicy<'a> {
     Notes {
         include_hidden: bool,
         include_all_files: bool,
+    },
+    Catalog {
+        include_hidden: bool,
+        extensions: &'a [String],
     },
     PublicFiles,
 }
@@ -565,7 +570,7 @@ impl Storage {
             let target = Path::new(&entry.id).with_extension(extension);
             let target = target.to_str().context("invalid migrated filename")?;
             if !self.document_path(target)?.exists() {
-                self.relocate_note_locked(&entry.id, target)?;
+                self.relocate_note_locked(&entry.id, target, None)?;
             }
         }
         Ok(())
@@ -578,6 +583,47 @@ impl Storage {
         self.scan_vault_with_policy(VaultScanPolicy::Notes {
             include_hidden,
             include_all_files,
+        })
+    }
+
+    pub(crate) fn catalog_file_visible(
+        &self,
+        id: &str,
+        include_hidden: bool,
+        extensions: &[String],
+    ) -> bool {
+        let path = Path::new(id);
+        if crate::templates::is_folder_template_config(path)
+            || (!include_hidden && id.split('/').any(|part| part.starts_with('.')))
+            || path.parent().is_some_and(|parent| {
+                parent.components().any(|part| {
+                    part.as_os_str().to_str().is_some_and(|part| {
+                        self.skip_dir_patterns
+                            .iter()
+                            .any(|pattern| pattern.is_match(part))
+                    })
+                })
+            })
+        {
+            return false;
+        }
+        let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+        !ext.eq_ignore_ascii_case("clin")
+            && (matches!(ext, "md" | "txt" | "draw" | "canvas" | "base")
+                || is_image_ext(ext)
+                || extensions
+                    .iter()
+                    .any(|allowed| allowed == "all" || allowed.eq_ignore_ascii_case(ext)))
+    }
+
+    pub(crate) fn scan_catalog(
+        &self,
+        include_hidden: bool,
+        extensions: &[String],
+    ) -> Result<VaultScan> {
+        self.scan_vault_with_policy(VaultScanPolicy::Catalog {
+            include_hidden,
+            extensions,
         })
     }
 
@@ -608,22 +654,26 @@ impl Storage {
         self.scan_vault_with_policy_from(VaultScanPolicy::PublicFiles, &root)
     }
 
-    fn scan_vault_with_policy(&self, policy: VaultScanPolicy) -> Result<VaultScan> {
+    fn scan_vault_with_policy(&self, policy: VaultScanPolicy<'_>) -> Result<VaultScan> {
         self.scan_vault_with_policy_from(policy, &self.notes_dir)
     }
 
     fn scan_vault_with_policy_from(
         &self,
-        policy: VaultScanPolicy,
+        policy: VaultScanPolicy<'_>,
         root: &Path,
     ) -> Result<VaultScan> {
         let public_dataset = matches!(policy, VaultScanPolicy::PublicFiles);
-        let (include_hidden, include_all_files) = match policy {
+        let (include_hidden, include_all_files, catalog_extensions) = match policy {
             VaultScanPolicy::Notes {
                 include_hidden,
                 include_all_files,
-            } => (include_hidden, include_all_files),
-            VaultScanPolicy::PublicFiles => (false, true),
+            } => (include_hidden, include_all_files, None),
+            VaultScanPolicy::Catalog {
+                include_hidden,
+                extensions,
+            } => (include_hidden, false, Some(extensions)),
+            VaultScanPolicy::PublicFiles => (false, true, None),
         };
         let mut files = Vec::new();
         let mut folders = Vec::new();
@@ -720,7 +770,9 @@ impl Storage {
                     folders.push(rel_path.clone());
                     pending_dirs.push((path, rel_path));
                 } else {
-                    let accepted = if include_all_files {
+                    let accepted = if let Some(extensions) = catalog_extensions {
+                        self.catalog_file_visible(&rel_path, include_hidden, extensions)
+                    } else if include_all_files {
                         path.is_file()
                     } else {
                         path.extension()
@@ -1088,14 +1140,7 @@ impl Storage {
             (
                 "updated_at",
                 policy.updated_at != frontmatter::TimestampFormat::None,
-                match policy.updated_at {
-                    frontmatter::TimestampFormat::Iso8601 => Value::String(
-                        chrono::DateTime::from_timestamp(i64::try_from(updated_at)?, 0)
-                            .context("timestamp out of range")?
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    ),
-                    _ => Value::Number(updated_at.into()),
-                },
+                policy.updated_at.encode(updated_at)?,
                 working
                     .properties
                     .get("updated_at")
@@ -1136,9 +1181,42 @@ impl Storage {
         }
     }
 
-    /// Explicit file rename. UI warns that references are not automatically rewritten.
     pub fn rename_note(&mut self, id: &str, new_title: &str) -> Result<String> {
-        self.rename_document(id, new_title)
+        use frontmatter::properties::{PropertyDocument, edit_properties};
+        use serde_yaml_ng::Value;
+        let Some(ext @ ("md" | "txt")) = Path::new(id).extension().and_then(|ext| ext.to_str())
+        else {
+            return self.rename_document(id, new_title);
+        };
+        let _guard = self.write_guard()?;
+        let baseline = self.load_document(id)?;
+        let stem = self.note_file_stem_from_title(new_title);
+        let target = self.unique_note_id(&stem, ext, id);
+        let properties = PropertyDocument::parse(baseline.source())?.properties;
+        let previous_title = properties.get("title");
+        let title_changed = (previous_title.is_some() || self.frontmatter_policy.title)
+            && previous_title.and_then(Value::as_str) != Some(new_title);
+        let mut edits = Vec::new();
+        if title_changed {
+            edits.push(("title".into(), Some(Value::String(new_title.to_owned()))));
+        }
+        let timestamp = self.frontmatter_policy.updated_at;
+        if (id != target || title_changed)
+            && timestamp != frontmatter::TimestampFormat::None
+            && properties
+                .get("updated_at")
+                .and_then(frontmatter::timestamp)
+                .is_some()
+        {
+            edits.push((
+                "updated_at".into(),
+                Some(timestamp.encode(crate::ui::now_unix_secs())?),
+            ));
+        }
+        let source = edit_properties(baseline.source(), &edits)?;
+        let change = (source != baseline.source()).then_some((baseline.source(), source.as_str()));
+        self.relocate_note_locked(id, &target, change)?;
+        Ok(target)
     }
 
     pub fn duplicate_note(&mut self, id: &str, target_folder: &str) -> Result<String> {
@@ -1344,15 +1422,34 @@ impl Storage {
         } else {
             format!("{new_folder}/{file_name}")
         };
-        self.relocate_note_locked(id, &target_id)?;
+        self.relocate_note_locked(id, &target_id, None)?;
         Ok(target_id)
     }
 
     /// Keep both parent records until the new filename is durably published.
-    fn relocate_note_locked(&self, id: &str, target_id: &str) -> Result<()> {
+    fn relocate_note_locked(
+        &self,
+        id: &str,
+        target_id: &str,
+        change: Option<(&str, &str)>,
+    ) -> Result<()> {
         let source = self.move_path(id)?;
         let target = self.move_path(target_id)?;
-        if source == target {
+        let check_source = || {
+            if let Some((before, after)) = change {
+                anyhow::ensure!(
+                    after.len() <= 16 * 1024 * 1024,
+                    "document exceeds 16777216-byte safety limit"
+                );
+                anyhow::ensure!(
+                    documents::read_bounded_text(&source, 16 * 1024 * 1024)? == before,
+                    "document changed on disk; reload before renaming"
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        check_source()?;
+        if source == target && change.is_none() {
             return Ok(());
         }
         if fs::metadata(&source)?.permissions().readonly() {
@@ -1361,6 +1458,10 @@ impl Storage {
                 "document is read-only",
             )
             .into());
+        }
+        if source == target {
+            let (_, after) = change.expect("source change checked");
+            return crate::fsutil::atomic_write_preserving_permissions(&source, after.as_bytes());
         }
         if target.exists() {
             return Err(crate::operation::OperationError::new(
@@ -1384,12 +1485,24 @@ impl Storage {
         };
         let result = (|| -> Result<()> {
             fs::create_dir_all(target.parent().context("destination has no directory")?)?;
-            fs::hard_link(&source, &target)
-                .context("failed to publish filename without overwriting")?;
+            if let Some((_, after)) = change {
+                crate::fsutil::atomic_create_preserving_permissions(
+                    &target,
+                    &source,
+                    after.as_bytes(),
+                )?;
+            } else {
+                crate::fsutil::link_or_copy_new(&source, &target)
+                    .context("failed to publish filename without overwriting")?;
+            }
             #[cfg(unix)]
             fs::File::open(target.parent().context("destination has no directory")?)?.sync_all()?;
-            if let Err(error) = fs::remove_file(&source) {
-                let _ = fs::remove_file(&target);
+            if let Err(error) =
+                check_source().and_then(|()| fs::remove_file(&source).map_err(Into::into))
+            {
+                if let Err(cleanup) = fs::remove_file(&target) {
+                    anyhow::bail!("{error:#}; could not clean up {target_id}: {cleanup}");
+                }
                 return Err(error).context("failed to remove old filename; original retained");
             }
             #[cfg(unix)]

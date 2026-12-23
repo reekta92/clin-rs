@@ -28,6 +28,7 @@ fn template() -> Template {
         title: TitleConfig {
             template: Some("{book} — {chapter}".into()),
         },
+        frontmatter: toml::Table::new(),
         content: ContentConfig {
             template: "{book}: {chapter} / {date}".into(),
         },
@@ -153,6 +154,7 @@ fn substitution_is_single_pass_unicode_safe_and_deduplicates_warnings() {
         title: TitleConfig {
             template: Some("{book} {missing}".into()),
         },
+        frontmatter: toml::Table::new(),
         content: ContentConfig {
             template: "{book} {missing} {other} {date} {{book}} { not_a_token } {未定} {".into(),
         },

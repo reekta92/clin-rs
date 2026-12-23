@@ -142,7 +142,9 @@ pub(crate) fn render_layout(
         .collect();
 
     Some(LayoutResult {
-        document: RenderedDocument::new(lines).with_base_slots(ctx.base_slots),
+        document: RenderedDocument::new(lines)
+            .with_base_slots(ctx.base_slots)
+            .with_image_slot_rows(opts.image_preview_rows),
         code_blocks: ctx.code_blocks,
     })
 }
@@ -1789,10 +1791,24 @@ fn render_inline<'a>(
                     margin,
                 );
             }
-            // Record image slot for UI overlay
-            if !img.url.is_empty() && !ctx.lines.is_empty() {
+            // Record image slot for UI overlay and reserve vertical rows so overlaid
+            // images never cover subsequent text lines.
+            if !img.url.is_empty()
+                && !crate::markdown::structure::is_external(&img.url)
+                && !ctx.lines.is_empty()
+            {
                 let line_idx = ctx.lines.len() - 1;
                 ctx.image_slots.push((line_idx, img.url.clone()));
+                let reserved = ctx.opts.image_preview_rows.saturating_sub(1);
+                if reserved > 0 {
+                    let src_line = ctx.current_source_line;
+                    for _ in 0..reserved {
+                        ctx.push_line(src_line, 0);
+                    }
+                    if node.next_sibling().is_some() {
+                        ctx.push_line(src_line, margin);
+                    }
+                }
             }
         }
         NodeValue::WikiLink(wl) => {
@@ -1931,6 +1947,7 @@ mod tests {
             wrap_indicator: false,
             link_url_max: 0,
             is_todo_txt: false,
+            image_preview_rows: crate::config::ImageConfig::default().preview_rows as usize,
         }
     }
 
@@ -1991,6 +2008,8 @@ mod tests {
             "flowchart TD\nA-->B",
             "flowchart TD\nA[broken",
             "sequenceDiagram\nA->>B: hello",
+            "erDiagram\nITEM {\ntext name\n}",
+            "stateDiagram-v2\n[*] --> Ready\nReady --> [*]",
         ] {
             let source = format!("before\n\n```mermaid\n{literal}\n```\n\nafter");
             for wrap in [true, false] {
@@ -2055,12 +2074,23 @@ mod tests {
 
     #[test]
     fn mermaid_errors_retain_fenced_source_and_explanation() {
-        for literal in ["flowchart TD\nA[broken", "classDiagram\nA <|-- B"] {
+        for literal in [
+            "flowchart TD\nA[broken",
+            "classDiagram\nA <|-- B",
+            "sequenceDiagram\nA->>B: hello\nactivate B",
+            "stateDiagram-v2\nA --> B: approved; final state valid",
+        ] {
             let source = format!("```mermaid\n{literal}\n```\nafter");
             let lines = render_test(&source, 100, true, false);
             let output = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-            let message = output.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(message.contains("showing source"), "{output}");
+            assert!(
+                output
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains("showing source"),
+                "{output}"
+            );
             assert!(output.contains(literal.lines().last().unwrap()), "{output}");
             let document = RenderedDocument::new(lines);
             let rendered = document.source_to_rendered_position(source.lines().count() - 1, 0);
@@ -2077,6 +2107,48 @@ mod tests {
                 .collect::<String>()
                 .contains("Mermaid")
         );
+    }
+
+    #[test]
+    fn mermaid_sequence_er_and_state_previews_preserve_source_anchors() {
+        for (literal, expected) in [
+            (
+                "sequenceDiagram\nactor User\nUser->>Server: hello\nServer-->>User: response",
+                "hello",
+            ),
+            ("erDiagram\nITEM {\ntext name PK\n}", "name: text [PK]"),
+            (
+                "stateDiagram-v2\n[*] --> Ready: begin\nReady --> [*]\nnote right of Ready\nKeep this note\nend note",
+                "Keep this note",
+            ),
+        ] {
+            for fence in ["```", "~~~"] {
+                let source = format!("before\n{fence}mermaid\n{literal}\n{fence}\nafter");
+                for columns in [60, 100, 160] {
+                    for wrap in [false, true] {
+                        let lines = render_test(&source, columns, wrap, false);
+                        let output = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+                        assert!(
+                            output.contains("Mermaid diagram") && output.contains(expected),
+                            "{output}"
+                        );
+                        assert!(!output.contains("showing source"), "{output}");
+                        assert!(
+                            lines
+                                .windows(2)
+                                .all(|pair| pair[0].source_line <= pair[1].source_line)
+                        );
+                        let document = RenderedDocument::new(lines);
+                        for anchor in ["before", "after"] {
+                            let source_line =
+                                source.lines().position(|line| line == anchor).unwrap();
+                            let rendered = document.source_to_rendered_position(source_line, 0);
+                            assert!(line_text(document.line(rendered).unwrap()).contains(anchor));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3341,5 +3413,63 @@ let very_long_variable_name_value = 42;
             .to_vec();
         let t_none = line_text(&lines_none[0]);
         assert!(t_none.contains("II "));
+    }
+
+    #[test]
+    fn local_image_reserves_preview_rows_before_following_text() {
+        let theme = MarkdownTheme::from_app_theme(&AppThemeColors::default());
+        let cancel = AtomicBool::new(false);
+        let opts = MdRenderOpts {
+            image_preview_rows: 8,
+            ..MdRenderOpts::default()
+        };
+        let md = "Intro paragraph.\n\n![Tree](tree.jpeg)\n\nFollowing paragraph.\n";
+        let doc = render_layout(md, 80, &theme, &opts, &cancel)
+            .unwrap()
+            .document;
+        let slots: Vec<_> = doc.image_slots(0..doc.line_count()).collect();
+        assert_eq!(slots.len(), 1);
+        let img_row = slots[0].0;
+        let following_row = doc
+            .lines()
+            .iter()
+            .position(|l| line_text(l).contains("Following paragraph."))
+            .expect("following paragraph rendered");
+        assert!(
+            following_row >= img_row + opts.image_preview_rows,
+            "following paragraph at row {following_row} overlaps image at {img_row}..{}",
+            img_row + opts.image_preview_rows
+        );
+    }
+
+    #[test]
+    fn external_image_does_not_reserve_preview_rows_and_trailing_image_extends_last_line() {
+        let theme = MarkdownTheme::from_app_theme(&AppThemeColors::default());
+        let cancel = AtomicBool::new(false);
+        let opts = MdRenderOpts {
+            image_preview_rows: 8,
+            ..MdRenderOpts::default()
+        };
+        let ext = render_layout(
+            "![Ext](https://example.com/a.png)\n\nAfter",
+            80,
+            &theme,
+            &opts,
+            &cancel,
+        )
+        .unwrap()
+        .document;
+        assert_eq!(ext.image_slots(0..ext.line_count()).count(), 0);
+        let after_row = ext
+            .lines()
+            .iter()
+            .position(|l| line_text(l).contains("After"))
+            .unwrap();
+        assert!(after_row < 4);
+
+        let trailing = render_layout("![Tree](tree.jpeg)", 80, &theme, &opts, &cancel)
+            .unwrap()
+            .document;
+        assert_eq!(trailing.last_non_blank_line(), Some(7));
     }
 }

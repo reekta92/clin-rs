@@ -39,7 +39,7 @@ archives so the AUR package can install the same desktop launcher and icons.
 
 | Secret | Source | Used by |
 |---|---|---|
-| `BOT_TOKEN` | Repository bot token with Git write access | Wiki publication; optional release authentication |
+| `BOT_TOKEN` | Optional bot token with discussion write access | Release discussions |
 | `CARGO_REGISTRY_TOKEN` | [crates.io/settings/tokens](https://crates.io/settings/tokens) — publish scope | crates.io publish |
 
 
@@ -57,6 +57,28 @@ archives so the AUR package can install the same desktop launcher and icons.
 - **Commits**: Use Conventional Commits (`docs:`, `fix:`, `feat:`, etc.); the generated changelog filters other messages. Do not hand-edit `CHANGELOG.md` or bump `Cargo.toml` for releases. The changelog is historical release data; current behavior belongs in the guides.
 - **Architecture**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the system overview
 - **Configuration reference**: See [docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md)
+
+### Nix packaging
+
+The flake supports `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`.
+Run `nix flake check --all-systems --no-build` to evaluate every package and
+development shell, then `nix flake check` to build and check the native package.
+`nix develop` provides the Rust tools and the package's native dependencies.
+The Nix workflow runs these checks on native Linux and macOS runners.
+
+`nix/package.nix` vendors the committed `Cargo.lock`. When changing a Git
+dependency's revision or version, update its `cargoLock.outputHashes` entry
+and rebuild with Nix. Keep `flake.lock` committed; normal builds must use its
+pinned nixpkgs revision. Package checks verify the installed command, version,
+desktop launcher, and icons; the standard Rust CI runs the application tests.
+
+Source overrides through `.overrideAttrs` use the replacement source's
+`Cargo.lock`, including sources filtered with `lib.cleanSource` or
+`lib.fileset.toSource`. Set `version` separately when targeting a different release.
+If Git dependency hashes change, replace `cargoDeps` using
+`rustPlatform.importCargoLock` with the replacement lockfile and hashes;
+`cargoLock` is already consumed by the builder before `.overrideAttrs` runs.
+Flake checks also test lockfile selection and dependency overrides.
 
 ### Checking upstream libraries
 
@@ -97,7 +119,7 @@ The [GitHub Wiki](https://github.com/reekta92/clin-rs/wiki) is generated from al
 
 `.github/workflows/wiki.yml` tests the generator on documentation pull requests and publishes after relevant changes reach `main`. Maintainers can also run **Actions → Sync Wiki → Run workflow** on `main`. New documentation files are discovered automatically; removed files are removed from the wiki. Handwritten pages outside the generated page names are preserved.
 
-Publication uses the existing `BOT_TOKEN` repository secret, which must have Git write access to `reekta92/clin-rs.wiki.git`. Keep this credential in Actions secrets, never in source files. The workflow never exposes it to pull request jobs.
+Publication uses the automatically provided `GITHUB_TOKEN` with `contents: write` permission scoped to the publish job. No additional secret is required for wiki sync. Pull request jobs retain read-only repository access.
 
 Run the generator tests locally:
 

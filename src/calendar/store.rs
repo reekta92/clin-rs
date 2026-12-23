@@ -3,7 +3,7 @@ use super::ical::{self, Occurrence};
 use crate::operation::{ErrorCode, OperationError};
 use crate::storage::Storage;
 use anyhow::{Context, Result, ensure};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -462,7 +462,7 @@ impl Store {
 #[derive(Default)]
 pub struct Service {
     pub store: Option<Store>,
-    cache: Option<(NaiveDate, NaiveDate, Vec<Occurrence>, Vec<String>)>,
+    cache: Option<(Date, Date, Vec<Occurrence>, Vec<String>)>,
     job: Option<mpsc::Receiver<Result<String>>>,
     revision: u64,
     event_job: Option<EventJob>,
@@ -470,8 +470,8 @@ pub struct Service {
 }
 
 struct EventJob {
-    from: NaiveDate,
-    until: NaiveDate,
+    from: Date,
+    until: Date,
     revision: u64,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     receiver: mpsc::Receiver<Result<EventResult>>,
@@ -576,8 +576,8 @@ impl Service {
     pub(crate) fn events_async(
         &mut self,
         storage: &Storage,
-        from: NaiveDate,
-        until: NaiveDate,
+        from: Date,
+        until: Date,
         pool: &rayon::ThreadPool,
     ) -> Result<Option<(&[Occurrence], &[String])>> {
         let cached = self
@@ -639,9 +639,28 @@ impl Service {
     }
 
     pub fn import(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
+<<<<<<< HEAD
         let source = crate::storage::documents::read_bounded_text(path, ical::MAX_BYTES)?;
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let resources = ical::prepare_import(&source, &cancelled)?;
+=======
+        let mut source = String::new();
+        fs::File::open(path)?
+            .take((ical::MAX_BYTES + 1) as u64)
+            .read_to_string(&mut source)?;
+        let resources = ical::split_import(&source)?;
+        // Validate every series before committing any of the import.
+        for source in &resources {
+            ical::Draft::from_source(source)?;
+            let date = jiff::Zoned::now().date();
+            ical::occurrences(
+                source,
+                "import",
+                date,
+                date.tomorrow().context("Date out of range")?,
+            )?;
+        }
+>>>>>>> origin/main
         self.update(storage, |data| {
             data.import_events(resources, &cancelled)
                 .map(|ids| ids.len())
@@ -650,9 +669,23 @@ impl Service {
 
     pub fn export(&mut self, storage: &Storage, path: &Path) -> Result<usize> {
         self.ensure_loaded(storage)?;
+<<<<<<< HEAD
         let (source, count) = self
             .data()
             .export_events(&std::sync::atomic::AtomicBool::new(false))?;
+=======
+        let (source, count) = ical::export(
+            self.data()
+                .resources
+                .iter()
+                .filter(|record| !record.deleted)
+                .map(|record| record.source.as_str()),
+        )?;
+        ensure!(
+            source.len() <= ical::MAX_BYTES,
+            "Export exceeds 16 MiB; existing file retained"
+        );
+>>>>>>> origin/main
         crate::fsutil::atomic_create(path, source.as_bytes())
             .context("Export requires a new file path; existing files are never overwritten")?;
         Ok(count)
@@ -700,8 +733,8 @@ impl Service {
 
 pub(crate) fn expand_events(
     data: &Data,
-    from: NaiveDate,
-    until: NaiveDate,
+    from: Date,
+    until: Date,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(Vec<Occurrence>, Vec<String>)> {
     let mut events = Vec::new();

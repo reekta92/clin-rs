@@ -21,6 +21,7 @@ pub fn draw_vault_switcher(frame: &mut Frame, app: &App) {
         || app.command_palette.is_some()
         || app.popups.confirm.is_some()
         || app.editor.find_popup.is_some()
+        || app.editor.link_picker.is_some()
         || app.help_search.popup.is_some()
         || app.quick_keybinds_open
     {

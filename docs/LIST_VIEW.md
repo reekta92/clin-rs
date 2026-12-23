@@ -33,14 +33,14 @@ feature settings control Smart and Subnotes availability.
 - **Smart Virtual Folders**: Dynamic groups like *Today* (updated in last 24h), *This Week*, *Untagged*, and one folder per *Tag*. Control with `[features] smart_folders = true` (enabled by default). *This Week* means updated within the last seven days, not the calendar week. Custom rules live in `[list] custom_smart_folders`.
 - **Folder Pinning**: Pin folders to the top of the list for quick access by selecting a folder and pressing the pin key (`p`).
 - **Filenames**: Notes use their actual filenames without extensions, including suffixes such as `test (2)`. New-note prompts preview the filename that will be used, including a numbered suffix when the name already exists in that folder.
-- **Inline Rename**: Rename files and folders by pressing the rename key (`r`). The file prompt previews the resulting filename. Press `Enter` to commit, or `Esc` to cancel. File renames preserve contents and move attached subnotes; incoming links are not updated. To change a Markdown/text note's frontmatter title, edit Title in the editor.
+- **Inline Rename**: Press `r` to rename a file or folder. The file prompt previews the resulting filename. For Markdown and text notes, `Enter` opens an **Update links?** popup: press `y` to rename and update links and embeds in vault notes, `n` to rename without updating them, or `Esc` to cancel. Attached subnotes move with the file.
 - **Drag-to-Move**: Click and drag notes onto folders to move them. Alternatively, use the default `U` keyboard shortcut (`g u` in Helix/Vim presets) to move the selected note to its parent directory.
 ---
 
 ## Previews and Rendering
 
 The List view features a configurable preview pane that renders the contents of the selected note:
-- **Markdown**: Renders formatted text, lists, code blocks, and read-only terminal-native Mermaid diagrams. Invalid/oversized diagrams retain source with a diagnostic; terminal substitutions are explicit. See [Mermaid previews](EDITOR.md#mermaid-diagram-previews).
+- **Markdown**: Renders formatted text, lists, code blocks, and read-only terminal-native Mermaid flowchart, sequence, ER and state diagrams. Invalid/unsupported/oversized diagrams retain source with a diagnostic; terminal substitutions are explicit. See [Mermaid previews](EDITOR.md#mermaid-previews).
 - **Canvas Snapshots**: Shows a static preview of `.canvas` files.
 - **Draw Snapshots**: Shows a static preview of `.draw` files.
 - **Images**: Shows supported image files through terminal graphics when `[features] images` is enabled.

@@ -76,7 +76,7 @@ impl App {
         let cmd = crate::app::catalog::CatalogCommand::Reconcile {
             generation: generation_num,
             show_hidden: self.list.show_hidden_files,
-            show_all: self.list.show_all_files,
+            extensions: self.config.list.file_extensions.clone(),
         };
         self.send_catalog_cmd(cmd);
     }
@@ -99,7 +99,7 @@ impl App {
             self.send_catalog_cmd(crate::app::catalog::CatalogCommand::Reconcile {
                 generation: self.catalog_generation.load(Ordering::SeqCst),
                 show_hidden: self.list.show_hidden_files,
-                show_all: self.list.show_all_files,
+                extensions: self.config.list.file_extensions.clone(),
             });
         }
     }
@@ -989,6 +989,16 @@ impl App {
             return;
         }
 
+        let (initial_yaml, body_content) =
+            if crate::frontmatter::properties::PropertyDocument::parse(&content).is_ok()
+                && let Ok(frame) = crate::frontmatter::properties::PropertyFrame::parse(&content)
+                && frame.body.len() < content.len()
+            {
+                (Some(frame.yaml().to_owned()), frame.body.to_owned())
+            } else {
+                (None, content.clone())
+            };
+
         self.mode = ViewMode::Edit;
         self.editor.public_document = None;
         self.editor.template_edit_path = None;
@@ -996,14 +1006,26 @@ impl App {
             new_id.clone(),
         ));
         self.editor.editing_id = Some(new_id);
-        self.editor.initial_word_count = crate::goals::count_words(&content);
+        self.editor.initial_word_count = crate::goals::count_words(&body_content);
         self.editor.title_editor = make_title_editor(
             &editor_title,
             self.app_theme.highlight_fg,
             self.app_theme.highlight_bg,
         );
-        self.editor.body = EditorDocument::from_text(&content);
+        self.editor.body = EditorDocument::from_text(&body_content);
+        self.editor.frontmatter = None;
+        if let Some(yaml) = initial_yaml
+            && !yaml.is_empty()
+            && self.editor.ensure_frontmatter().is_ok()
+            && let Some(state) = &mut self.editor.frontmatter
+        {
+            state.raw = ratatui_textarea::TextArea::from(yaml.replace("\r\n", "\n").split('\n'));
+        }
+        let (fm, _) = crate::frontmatter::parse(&content);
+        self.editor.text_align = fm.text_align.unwrap_or(self.config.editor.text_align);
         self.apply_editor_prefs();
+        self.rebuild_outline();
+        self.editor.links = self.compute_links();
 
         self.set_default_status();
     }
@@ -1599,9 +1621,9 @@ impl App {
                 ratatui::widgets::Block::default()
                     .style(self.app_theme.bg_style())
                     .borders(ratatui::widgets::Borders::ALL)
-                    .title("Rename file: links are NOT updated - Esc cancel, Enter confirm"),
+                    .title("Rename file"),
             );
-            self.popups.active = Some(crate::popups::ActivePopup::NoteRename(NoteRenamePopup {
+            self.popups.active = Some(ActivePopup::NoteRename(NoteRenamePopup {
                 note_id: id,
                 input,
             }));
@@ -1611,27 +1633,64 @@ impl App {
     }
 
     pub fn confirm_rename_note(&mut self) {
-        if let Some(crate::popups::ActivePopup::NoteRename(popup)) = self.popups.active.take() {
-            let new_title = popup.input.lines().join("");
-            let new_title = new_title.trim();
-            if new_title.is_empty() {
-                self.set_temporary_status_static("Title cannot be empty");
-                return;
+        let Some(ActivePopup::NoteRename(popup)) = self.popups.active.take() else {
+            return;
+        };
+        let new_title = popup.input.lines().join("");
+        let new_title = new_title.trim();
+        if new_title.is_empty() {
+            self.set_temporary_status_static("Title cannot be empty");
+            return;
+        }
+        if popup.note_id.ends_with(".md") || popup.note_id.ends_with(".txt") {
+            self.show_confirm(ConfirmAction::RenameNote {
+                note_id: popup.note_id,
+                new_title: new_title.to_owned(),
+            });
+        } else {
+            self.rename_note(&popup.note_id, new_title, false);
+        }
+    }
+
+    pub(super) fn rename_note(&mut self, note_id: &str, new_title: &str, rewrite_links: bool) {
+        let metadata = if rewrite_links {
+            self.storage
+                .load_vault_metadata(&std::sync::atomic::AtomicBool::new(false))
+                .map(Some)
+        } else {
+            Ok(None)
+        };
+        let result = metadata.and_then(|metadata| {
+            let id = self.storage.rename_note(note_id, new_title)?;
+            Ok((id, metadata))
+        });
+        match result {
+            Ok((id, metadata)) => {
+                let links = metadata.as_ref().map(|metadata| {
+                    self.storage
+                        .rewrite_renamed_note_links(metadata, note_id, &id)
+                });
+                self.refresh_note_single(Some(note_id), &id);
+                self.request_notes_reconcile();
+                match links {
+                    Some(Ok(count)) => self.set_temporary_status(&format!(
+                        "Renamed to {id} and updated links in {count} files"
+                    )),
+                    Some(Err(error)) => {
+                        let message = format!("Renamed to {id}. Link updates failed: {error:#}");
+                        self.set_temporary_status(&message);
+                        self.messages
+                            .push(message, crate::app::messages::MessageSeverity::Warning);
+                    }
+                    None => self.set_temporary_status(&format!("Renamed to {id}")),
+                }
             }
-            let result = self.storage.rename_note(&popup.note_id, new_title);
-            match result {
-                Ok(id) => {
-                    self.refresh_note_single(Some(&popup.note_id), &id);
-                    self.request_notes_reconcile();
-                    self.set_temporary_status(&format!("Renamed to {id}"));
-                }
-                Err(e) => {
-                    self.set_temporary_status(&format!("Failed to rename: {e}"));
-                    self.messages.push(
-                        format!("Failed to rename: {e}"),
-                        crate::app::messages::MessageSeverity::Warning,
-                    );
-                }
+            Err(e) => {
+                self.set_temporary_status(&format!("Failed to rename: {e}"));
+                self.messages.push(
+                    format!("Failed to rename: {e}"),
+                    crate::app::messages::MessageSeverity::Warning,
+                );
             }
         }
     }
