@@ -4477,6 +4477,7 @@ fn local_template_variables_require_revisions_and_expose_invalid_sources_for_rep
         "inherit_parent = false\n[variables]\nchapter = '01'\n",
     ]);
     let effective = vault.json(&["templates", "variables", "get", "child/missing"]);
+    assert_eq!(effective["path"], "child/missing/.clin-template.toml");
     assert_eq!(effective["effective"]["chapter"], "01");
     assert!(effective["effective"].get("book").is_none());
     error(

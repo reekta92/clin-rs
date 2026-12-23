@@ -13,6 +13,18 @@ fn invalid(message: &str) -> OperationError {
     OperationError::new(ErrorCode::InvalidInput, message)
 }
 
+fn template_id(relative: &Path) -> Result<String> {
+    let parts = relative
+        .components()
+        .map(|part| {
+            part.as_os_str()
+                .to_str()
+                .ok_or_else(|| invalid("Template paths must be UTF-8."))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(parts.join("/"))
+}
+
 impl Storage {
     /// Exact filenames are separate from the TUI's display-name sanitization.
     pub fn template_file_path(&self, filename: &str) -> Result<PathBuf> {
@@ -42,14 +54,9 @@ impl Storage {
         );
         let path = root.join(relative);
         if is_folder_template_config(&path) {
-            let folder = path
-                .parent()
-                .context("folder config has no parent")?
-                .strip_prefix(&root)?
-                .to_str()
-                .context("Folder paths must be UTF-8")?;
+            let folder = template_id(relative.parent().context("folder config has no parent")?)?;
             let path = self
-                .template_folder_path(folder)?
+                .template_folder_path(&folder)?
                 .join(super::FOLDER_TEMPLATE_CONFIG);
             self.check_folder_template_config_path(&path)?;
             return Ok(path);
@@ -104,16 +111,7 @@ impl Storage {
             invalid("Template source exceeds 16 MiB.")
         );
         let root = self.data_dir.canonicalize()?;
-        let id = path
-            .strip_prefix(root)?
-            .components()
-            .map(|part| {
-                part.as_os_str()
-                    .to_str()
-                    .ok_or_else(|| invalid("Template paths must be UTF-8."))
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?
-            .join("/");
+        let id = template_id(path.strip_prefix(root)?)?;
         Ok(DocumentSnapshot::loaded(id, source))
     }
 
