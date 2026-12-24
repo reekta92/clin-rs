@@ -1525,7 +1525,10 @@ fn calendar_dialogs_share_chrome_and_help_remains_reachable() {
             .unwrap();
         let text = text_in(terminal.backend().buffer(), area);
         assert!(text.contains("local."), "{width}×{height}: {text}");
-        view.dialog = Some(crate::calendar::view::Dialog::Delete("event".into()));
+        view.dialog = Some(crate::calendar::view::Dialog::Delete {
+            id: "event".into(),
+            return_to: None,
+        });
         terminal
             .draw(|frame| {
                 crate::overlay::OverlayView::overlay_render(&mut view, frame, area, &mut app)

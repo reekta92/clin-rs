@@ -283,7 +283,7 @@ fn hints(app: &App) -> Line<'_> {
         ViewMode::Calendar => vec![
             ("hjkl/Arrows".into(), "move"),
             ("n/e".into(), "new/edit"),
-            ("a/o".into(), "link/open note"),
+            ("a/o".into(), "note events/open"),
             ("s".into(), "sync"),
             ("Esc".into(), "back"),
         ],

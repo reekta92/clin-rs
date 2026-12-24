@@ -45,7 +45,7 @@ impl App {
     }
 
     pub(crate) fn calendar_command(&mut self, id: &str, note: Option<&str>) -> anyhow::Result<()> {
-        if id == "calendar.schedule_note" {
+        if matches!(id, "calendar.schedule_note" | "calendar.manage_note_events") {
             self.open_calendar_at(None)?;
         }
         if id == "calendar.sync" {
@@ -60,6 +60,10 @@ impl App {
         let result = match id {
             "calendar.new" => view.begin_form(self, None, None),
             "calendar.schedule_note" => view.begin_form(self, None, note.map(str::to_owned)),
+            "calendar.manage_note_events" => {
+                let note = note.ok_or_else(|| anyhow::anyhow!("No note selected"))?;
+                view.begin_note_events(self, note.to_owned(), None, None)
+            }
             "calendar.import" | "calendar.export" => {
                 view.begin_path(self, id == "calendar.import");
                 Ok(())
