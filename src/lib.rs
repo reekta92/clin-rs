@@ -446,13 +446,149 @@ pub fn force_quit() -> ! {
     std::process::exit(130);
 }
 
+/// Reorders `Buffer::diff` updates for wide VS16 (`U+FE0F`) cells so trailing clear cells
+/// emit before the emoji cell. Workaround for ratatui 0.30.2 (fixed upstream in
+/// ratatui#2686/#2721), where emitting `(x, y, vs16)` then `(x + 1, y, " ")` lets
+/// `CrosstermBackend` omit `MoveTo` and shift the rest of the row right on 2-col terminals.
+struct Vs16SafeBackend<B>(B);
+
+struct Vs16ReorderIter<'a, I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>> {
+    inner: std::iter::Peekable<I>,
+    deferred: Option<(u16, u16, &'a ratatui::buffer::Cell)>,
+    trailing_end_x: u16,
+}
+
+impl<'a, I> Vs16ReorderIter<'a, I>
+where
+    I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+{
+    fn new(inner: I) -> Self {
+        Self {
+            inner: inner.peekable(),
+            deferred: None,
+            trailing_end_x: 0,
+        }
+    }
+}
+
+fn vs16_wide_width(cell: &ratatui::buffer::Cell) -> u16 {
+    use ratatui::buffer::{CellDiffOption, CellWidth as _};
+    if !matches!(
+        cell.diff_option,
+        CellDiffOption::None | CellDiffOption::AlwaysUpdate
+    ) {
+        return 0;
+    }
+    let width = cell.cell_width();
+    if width > 1 && cell.symbol().contains('\u{FE0F}') {
+        width
+    } else {
+        0
+    }
+}
+
+impl<'a, I> Iterator for Vs16ReorderIter<'a, I>
+where
+    I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+{
+    type Item = (u16, u16, &'a ratatui::buffer::Cell);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some((dx, dy, _)) = self.deferred {
+            if let Some(&(nx, ny, _)) = self.inner.peek()
+                && ny == dy
+                && nx > dx
+                && nx < self.trailing_end_x
+            {
+                return self.inner.next();
+            }
+            return self.deferred.take();
+        }
+
+        let (x, y, cell) = self.inner.next()?;
+        let width = vs16_wide_width(cell);
+        if width > 1 {
+            let end_x = x.saturating_add(width);
+            if let Some(&(nx, ny, _)) = self.inner.peek()
+                && ny == y
+                && nx > x
+                && nx < end_x
+            {
+                self.deferred = Some((x, y, cell));
+                self.trailing_end_x = end_x;
+                return self.inner.next();
+            }
+        }
+        Some((x, y, cell))
+    }
+}
+
+impl<B: ratatui::backend::Backend> ratatui::backend::Backend for Vs16SafeBackend<B> {
+    type Error = B::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> std::result::Result<(), Self::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+    {
+        self.0.draw(Vs16ReorderIter::new(content))
+    }
+
+    fn append_lines(&mut self, n: u16) -> std::result::Result<(), Self::Error> {
+        self.0.append_lines(n)
+    }
+
+    fn hide_cursor(&mut self) -> std::result::Result<(), Self::Error> {
+        self.0.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> std::result::Result<(), Self::Error> {
+        self.0.show_cursor()
+    }
+
+    fn get_cursor_position(
+        &mut self,
+    ) -> std::result::Result<ratatui::layout::Position, Self::Error> {
+        self.0.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+        &mut self,
+        position: P,
+    ) -> std::result::Result<(), Self::Error> {
+        self.0.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> std::result::Result<(), Self::Error> {
+        self.0.clear()
+    }
+
+    fn clear_region(
+        &mut self,
+        clear_type: ratatui::backend::ClearType,
+    ) -> std::result::Result<(), Self::Error> {
+        self.0.clear_region(clear_type)
+    }
+
+    fn size(&self) -> std::result::Result<ratatui::layout::Size, Self::Error> {
+        self.0.size()
+    }
+
+    fn window_size(&mut self) -> std::result::Result<ratatui::backend::WindowSize, Self::Error> {
+        self.0.window_size()
+    }
+
+    fn flush(&mut self) -> std::result::Result<(), Self::Error> {
+        self.0.flush()
+    }
+}
+
 fn run_tui_session(app: &mut App) -> Result<()> {
     install_terminal_lifecycle();
     loop {
         let guard = crate::session::start_session(app);
         let result = {
             let _terminal_guard = TerminalGuard::enter(app.mouse_enabled)?;
-            let backend = ratatui::backend::CrosstermBackend::new(io::stdout());
+            let backend = Vs16SafeBackend(ratatui::backend::CrosstermBackend::new(io::stdout()));
             let mut terminal = Terminal::new(backend).context("failed to create terminal")?;
             app.image_picker = if app.config.features.images.is_enabled() {
                 Some(
@@ -1228,6 +1364,153 @@ mod tests {
         }
 
         assert_eq!(draw_count, 2);
+    }
+
+    #[test]
+    fn vs16_safe_backend_prevents_row_drift_and_stale_cells() {
+        use ratatui::backend::{Backend as _, CrosstermBackend};
+        use ratatui::buffer::{Buffer, CellWidth as _};
+        use ratatui::layout::Rect;
+        use ratatui::style::Style;
+        use unicode_segmentation::UnicodeSegmentation as _;
+
+        // Minimal ANSI replay model checking cursor/cell alignment under both 2-col (foot)
+        // and 1-col (Alacritty) VS16 cursor advance semantics.
+        fn replay(grid: &mut [Vec<String>], bytes: &[u8], vs16_cols: usize) {
+            let text = std::str::from_utf8(bytes).expect("utf8 ansi");
+            let mut chars = text.chars().peekable();
+            let (mut cx, mut cy) = (0usize, 0usize);
+            while let Some(ch) = chars.next() {
+                if ch == '\x1b' && chars.peek() == Some(&'[') {
+                    chars.next();
+                    let mut params = String::new();
+                    let mut final_byte = '\0';
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            final_byte = c;
+                            break;
+                        }
+                        params.push(c);
+                    }
+                    if final_byte == 'H' {
+                        let mut parts = params.split(';');
+                        let row = parts
+                            .next()
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1);
+                        let col = parts
+                            .next()
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1);
+                        cy = row.saturating_sub(1);
+                        cx = col.saturating_sub(1);
+                    }
+                    continue;
+                }
+                let mut run = String::new();
+                run.push(ch);
+                while let Some(&next) = chars.peek() {
+                    if next == '\x1b' {
+                        break;
+                    }
+                    run.push(next);
+                    chars.next();
+                }
+                for g in run.graphemes(true) {
+                    let w = if g.contains('\u{FE0F}') {
+                        vs16_cols
+                    } else {
+                        usize::from(g.cell_width()).max(1)
+                    };
+                    if cy < grid.len() && cx < grid[cy].len() {
+                        // Overwriting either half of an existing wide glyph clears its partner cell.
+                        if grid[cy][cx].is_empty() && cx > 0 {
+                            grid[cy][cx - 1] = " ".to_string();
+                        }
+                        grid[cy][cx] = g.to_string();
+                        for extra in 1..w {
+                            if cx + extra < grid[cy].len() {
+                                grid[cy][cx + extra].clear();
+                            }
+                        }
+                        if cx + w < grid[cy].len() && grid[cy][cx + w].is_empty() {
+                            grid[cy][cx + w] = " ".to_string();
+                        }
+                    }
+                    cx += w;
+                }
+            }
+        }
+
+        fn expected_row(buf: &Buffer, y: u16, vs16_cols: usize) -> Vec<String> {
+            let mut row = vec![" ".to_string(); usize::from(buf.area.width)];
+            let mut x = 0u16;
+            while x < buf.area.width {
+                let sym = buf[(x, y)].symbol();
+                let buf_w = usize::from(buf[(x, y)].cell_width()).max(1);
+                let term_w = if sym.contains('\u{FE0F}') {
+                    vs16_cols
+                } else {
+                    buf_w
+                };
+                row[usize::from(x)] = sym.to_string();
+                for extra in 1..term_w {
+                    if usize::from(x) + extra < row.len() {
+                        row[usize::from(x) + extra].clear();
+                    }
+                }
+                x = x.saturating_add(buf_w as u16);
+            }
+            row
+        }
+
+        let area = Rect::new(0, 0, 44, 4);
+        let frames = [
+            // Frame 0: vault list / search popup text occupying cells where VS16 trailing cols land.
+            [
+                "  Vault   ARCHIVE   placeholder text here",
+                "  Folder  Notes     more placeholder text",
+                "  Pinned  Subnotes  extra content on row2",
+                "  Search  Query     adjacent test text...",
+            ],
+            // Frame 1: editor opens note with VS16 + ZWJ emojis (#333 / #334).
+            [
+                "- [ ] \u{1F399}\u{FE0F} test: (000/365)",
+                "## \u{1F3D5}\u{FE0F} Activity",
+                "### \u{1F6B6}\u{200D}\u{27A1}\u{FE0F} heading",
+                "\u{1F399}\u{FE0F}\u{1F3D5}\u{FE0F}xy",
+            ],
+            // Frame 2: exit back to vault list — must leave zero stray letters (#334).
+            ["  Vault", "  Folder", "  Pinned", ""],
+        ];
+
+        for vs16_cols in [2usize, 1usize] {
+            let mut grid =
+                vec![vec![" ".to_string(); usize::from(area.width)]; usize::from(area.height)];
+            let mut prev = Buffer::empty(area);
+
+            for (frame_idx, lines) in frames.iter().enumerate() {
+                let mut next = Buffer::empty(area);
+                for (y, line) in lines.iter().enumerate() {
+                    next.set_string(0, y as u16, line, Style::default());
+                }
+                let mut bytes = Vec::<u8>::new();
+                {
+                    let mut backend = Vs16SafeBackend(CrosstermBackend::new(&mut bytes));
+                    backend.draw(prev.diff_iter(&next)).expect("draw");
+                }
+                replay(&mut grid, &bytes, vs16_cols);
+
+                for y in 0..area.height {
+                    assert_eq!(
+                        grid[usize::from(y)],
+                        expected_row(&next, y, vs16_cols),
+                        "vs16_cols={vs16_cols}, frame={frame_idx}, row={y}"
+                    );
+                }
+                prev = next;
+            }
+        }
     }
 }
 
