@@ -9,7 +9,36 @@ Thank you for considering contributing to clin! Here's how to get started.
 3. Build: `cargo build --locked`
 4. Run against a disposable vault: `cargo run --locked -- --vault /tmp/clin-dev-vault`
 
+## Shared backend
+
+[clin-core](https://github.com/reekta92/clin-core) is an independent repository, not a
+workspace member. A normal build fetches the Git revision in `Cargo.toml` and `Cargo.lock`.
+For a paired change, clone it next to this checkout and run:
+
+```sh
+(cd ../clin-core && cargo test --locked && bash scripts/check-consumer.sh)
+python3 scripts/check_upstream.py ../clin-core
+scripts/check.sh clippy test msrv
+```
+
+Core CI checks Rust 1.90 and stable, rejects frontend dependencies and runs a separate
+client against the extracted package. Clin CI retains the terminal idle test and executable
+integration suite. Pin the reviewed core commit by full SHA, refresh the lockfile and update
+the Nix hash below. Never commit a developer-local path dependency.
+
+Rust callers can still use `clin::storage`, `clin::config` and other re-exports. Config colors
+are now neutral values. Keybinding and sequence methods require the host traits
+`StorageKeybinds`, `PresetBindings` or `SequenceConfig` from `clin::keybinds`.
+Use `Storage::open_existing` for inspection or `Storage::initialize` with explicit support
+paths and a drawing validator for interactive use instead of `Storage::init()`.
+
 ## Releasing
+
+**Registry prerequisite:** Cargo replaces the Git source with the declared version when
+packaging. Publish and verify the corresponding `clin-core` release first, switch Clin to
+that registry version, remove the Git-only hash and source exception, refresh
+`Cargo.lock`, and run `cargo package --locked` before releasing Clin. The development
+pin alone does not make a crates.io installation possible.
 
 Releases are fully automated via **Actions → Release → Run workflow**.
 
@@ -94,7 +123,7 @@ This requires Python 3.12+ and stable Rust. The script archives the current
 committed Clin revision into a temporary directory, patches the dependency's
 actual registry or Git source, and resolves the candidate there. It verifies that Cargo
 selected the candidate as Clin's direct dependency before running the matching
-`*_plugin_e2e` tests with `--locked`. The original manifest and lockfile remain
+adapter or shared-vault tests with `--locked`. The original manifest and lockfile remain
 untouched. Build artifacts reuse `target/`, or `CARGO_TARGET_DIR` when set.
 Commit paired Clin changes before running this command; uncommitted Clin edits
 are not included. Candidate library edits are read from its working tree.

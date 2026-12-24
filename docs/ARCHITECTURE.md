@@ -2,11 +2,38 @@
 
 Overview of clin-rs system architecture — view state machine, event loop, rendering pipeline, data flow, and threading model.
 
+## Shared vault backend
+
+[clin-core](https://github.com/reekta92/clin-core) is a separate Rust library.
+Both the CLI and TUI depend on the same pinned revision. A desktop host should depend on
+`clin-core` directly, not on the `clin` application library. Each client owns its buffers,
+channels and worker lifetime. Only saved files and recovery records cross processes.
+
+- **Inspect:** `VaultContext::open` resolves config and vault selection. `storage()` opens an
+  existing vault without creating files, recovering drafts or starting workers. See the
+  [read-only client](https://github.com/reekta92/clin-core/blob/main/examples/browse.rs).
+- **Interact:** `AppPaths` identifies the profile. `ClinConfig::load_profile` and
+  `Storage::initialize` opt into setup and migration. Clin supplies the Draw decoder;
+  keybinding migration, colors, prompts, fallback decisions and terminal setup stay here.
+- **Browse:** `catalog::start` supports blocking and cached-first startup. The core applies
+  current-generation deltas, replaces stale summaries on complete scans, sorts and builds
+  positional indices. The host restores selection by ID. Watcher overflow requests reconciliation;
+  a file notification never replaces an unsaved editor buffer.
+- **Edit:** the host reads widgets into `notes::NoteEdit`. Draft and save preparation use the
+  same property rules. Verbatim documents and managed templates have separate save paths.
+  Failed edits retain their original revision. Shutdown stops the watcher, cancels searches,
+  flushes recovery and bounds the catalog cache flush before a vault switch or exit.
+
+The core also owns bounded file and HTTP operations, configuration and local state, Markdown
+structure and outline parsing, templates, tasks, goals, Bases data and queries, and Calendar
+storage and synchronization. This repository owns interaction, presentation, external processes,
+and the Graf, Pinstar and Draw adapters.
+
 ## Command execution
 
 Argument definitions live in `src/cli.rs`; `src/cli/execute.rs` dispatches them before terminal initialization. Core note commands use an explicit `CommandContext`, strict non-writing config reads, and `Storage::open_existing`, without constructing `App` or starting UI workers. Terminal panic restoration and the exit watchdog start only when a TUI session runs.
 
-Document snapshots expose exact-byte SHA-256 revisions. `SavedDataWriter` acquires recovery coordination before document write coordination, then checks pending recovery while the write lock is held. It shares the same validated storage publication paths as TUI saves. CLI output and typed error mapping are owned by `src/cli/output.rs` and `src/operation.rs`. See [CLI automation](CLI.md) for command contracts, platform limits, and migration examples.
+Document snapshots expose exact-byte SHA-256 revisions. `SavedDataWriter` acquires recovery coordination before document write coordination, then checks pending recovery while the write lock is held. It shares the same validated storage publication paths as TUI saves. CLI output and typed error mapping are owned by `src/cli/output.rs` and `clin_core::operation`. See [CLI automation](CLI.md) for command contracts, platform limits, and migration examples.
 
 Subnotes remain owned by `Storage` in the private, bounded binary database. Headless commands reuse guarded parent-collection replacement and shared text matching. Collection revisions include the parent identity and its complete ordered subnotes; unrelated parents can change without invalidating them. Ordinary no-op saves preserve database bytes, while opaque legacy payloads remain untouched and excluded from public search output. Discovery reports skipped unsupported or unavailable data instead of claiming complete results.
 
@@ -201,14 +228,14 @@ Storage (filesystem)
     ▼
 App::new(storage)
     │
-    ├── App::refresh_notes()
-    │     └─ storage.list_note_ids() → load_note_summary() → sort/filter
+    ├── catalog::start() → summaries, stamps, folders and worker
+    │     └─ apply_event() → sort_notes() → index()
     │
     ├── User interaction
     │     └─ Mutates app state (editor, list, command_palette, popups)
     │
     ├── App::autosave()
-    │     └─ storage.save_note() → writes to disk
+    │     └─ save_prepared_note(), save_document() or save_template_edit()
     │
     └── Overlay state (graph_plugin, draw_state, canvas_state, bases_state, outline_state, calendar_view)
           └─ Owned by App as Option<X>. Created on view transition via mode change.
@@ -273,41 +300,33 @@ List and Edit views use ratatui's `Layout` to split the terminal into panes:
 ```
 src/
 ├── bin/
-│   └── clin.rs           — Binary entry point; main() calls lib::run()
+│   └── clin.rs           — Binary entry point; main() calls clin::cli::entrypoint()
 ├── lib.rs                — Crate root: entry point, TUI loop, CLI dispatch
 ├── app.rs                — Central App struct, ViewMode enum, top-level API
 ├── app_theme.rs          — AppThemeColors derivation from UiConfig
 ├── calendar.rs           — Calendar module root and note-activity heatmap
-├── calendar/             — Calendar view, event store, iCalendar, CalDAV
-├── bases/                — Public queries, four layouts, authoring, live embeds
+├── calendar/             — Calendar view and integration tests
+├── bases/                — Layouts, authoring, live embeds and query worker
 ├── cli.rs                — CLI argument definitions (clap-derive)
 ├── console.rs            — Colored CLI output and clap theme
 ├── editor.rs             — NoteEditor title/body focus, sidebar, preview state
 ├── editor_document.rs    — EditorDocument body, revision, snapshots, change contract
 ├── editor_session.rs     — Dedicated event loop for edit mode
 ├── event_source.rs       — Crossterm/channel event stream abstraction
-├── frontmatter.rs        — YAML frontmatter parse/serialize
-├── fsutil.rs             — Atomic file I/O and secure temp files
-├── goals.rs              — Writing goals progress tracking and rendering
+├── goals.rs              — Goals progress rendering and core exports
 ├── list_view.rs          — ListView state, VisualItem, PreviewContent, sort
-├── local_state.rs        — Versioned local state persistence
-├── migration.rs          — File migration with interactive conflict resolution
-├── note_index.rs         — In-memory note index for search and filtering
 ├── overlay.rs            — OverlayView trait, OverlayResult enum
 ├── palette.rs            — CommandPalette popup widget
-├── paths.rs              — Platform-aware application path discovery
+├── paths.rs              — Core path exports and test isolation
 ├── perf_tests.rs         — Performance benchmarks (ignored by default)
 ├── popups.rs             — Modal popup types and PopupManager
 ├── preview.rs            — Preview pane dispatcher
 ├── setup.rs              — First-run setup wizard constants and state
 ├── session.rs            — Terminal bootstrap and teardown orchestration
 ├── statusline.rs         — Statusline/header/footer template rendering
-├── storage.rs            — Note persistence, subnotes, vault management
-├── storage/              — Guarded documents, metadata, moves, drafts and recovery
-├── frontmatter/          — Lossless properties/raw-YAML editing
-├── todo.rs               — todo.txt parsing and rendering
+├── todo.rs               — Task UI and core document exports
 ├── app/                  — App logic: catalog, edit panes, folder preview, etc.
-│   ├── catalog.rs        — Background note catalog worker
+│   ├── catalog.rs        — Core catalog exports and host tests
 │   ├── edit_panes.rs     — Editor sidebar management
 │   ├── folders.rs        — Folder tree, move, duplicate, pin
 │   ├── navigation.rs     — Guarded view/document history
@@ -319,20 +338,12 @@ src/
 │   ├── notes.rs          — Core note lifecycle
 │   ├── popups.rs         — Non-editor popup dialogs
 │   ├── search.rs         — Search popup UI
-│   ├── search_worker.rs  — Background search worker (rayon)
 │   ├── settings_ops.rs   — Toggleable settings, layout persistence
 │   ├── tags.rs           — Tag CRUD operations
 │   ├── trash.rs          — Trash lifecycle
 │   ├── vaults.rs         — F4 vault switcher overlay: open/switch/add/remove
 │   └── views.rs          — View-mode switching
-├── config/               — Config schema, loading, merging, custom themes
-│   ├── mod.rs            — ClinConfig lifecycle, re-exports
-│   ├── structs.rs        — All config data structures
-│   ├── types.rs          — Enum types and parsing
-│   ├── merge.rs          — Comment-preserving TOML merge
-│   ├── themes.rs         — Built-in theme palette definitions
-│   ├── custom_themes.rs  — Drop-in TOML theme loading
-│   ├── path.rs           — Path expansion (~, $VAR)
+├── config.rs             — Core config exports and host profile selection
 ├── events/               — Keyboard/mouse event handlers per view
 │   ├── mod.rs            — Shared utilities, popup dispatch
 │   ├── list.rs           — List view key/mouse handlers
@@ -377,14 +388,12 @@ src/
 ├── markdown/             — GFM markdown rendering pipeline
 │   ├── mod.rs            — MarkdownRenderer, render_builtin_sync
 │   ├── builtin.rs        — Core comrak → grid renderer
-│   ├── structure.rs      — Shared Comrak options and Markdown metadata
 │   ├── source_highlight.rs — Per-line source highlighter for editable Markdown
 │   ├── style.rs          — RenderLine type, MarkdownTheme palette
 │   ├── cache.rs          — Cached markdown output with revalidation
-│   ├── todotxt.rs        — Render plugin for todo.txt items
 │   ├── widget.rs         — Ratatui Widget impl for RenderLine slices
 │   └── worker.rs         — Cancelable background render thread
-├── templates.rs          — Template system: data model, substitution, persistence
+├── templates.rs          — Core template exports and UI tests
 ├── image_render/         — Native image rendering
 │   ├── cache.rs          — LRU image cache
 │   ├── worker.rs         — Bounded decode and protocol-encoding worker
@@ -397,8 +406,7 @@ src/
 │   ├── app.rs            — OutlineState, OverlayView implementation
 │   ├── input.rs          — Keyboard/mouse handlers
 │   ├── render.rs         — Tree + detail rendering
-│   ├── state.rs          — OutlineState, tree model
-│   └── parse.rs          — Header outline parser
+│   └── state.rs          — OutlineState, tree model
 ```
 
 ---
