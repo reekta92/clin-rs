@@ -37,6 +37,7 @@ macro_rules! icons {
 icons! {
     FILE: "\u{f15c}", "≡", "📄";
     MARKDOWN: "\u{f02d}", "¶", "📘";
+    DOCUMENT: "\u{f0f6}", "▤", "📃";
     WORD: "\u{f1c2}", "W", "📝";
     SPREADSHEET: "\u{f1c3}", "X", "📈";
     PRESENTATION: "\u{f1c4}", "P", "📑";
@@ -48,6 +49,10 @@ icons! {
     JPEG: "\u{f030}", "▣", "📷";
     GIF: "\u{f008}", "▷", "🎥";
     WEBP: "\u{f03e}", "◎", "🌐";
+    AUDIO: "\u{f1c7}", "♪", "🎵";
+    VIDEO: "\u{f1c8}", "▶", "📹";
+    ARCHIVE: "\u{f1c6}", "⊟", "📦";
+    DATA: "\u{f1c0}", "⌸", "💽";
     UNKNOWN: "\u{f128}", "?", "❓";
     FOLDER: "\u{f07b}", "▱", "📁";
     OPEN_FOLDER: "\u{f07c}", "▰", "📂";
@@ -176,6 +181,55 @@ mod tests {
                 } else {
                     assert_ne!(glyph, UNKNOWN.char(mode), "{id}: {mode:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn categorical_file_icons_are_recognized_in_all_icon_modes() {
+        let theme = crate::app_theme::AppThemeColors::default();
+        let cases = [
+            ("script.trelby", DOCUMENT, "DOC"),
+            ("manual.pdf", DOCUMENT, "DOC"),
+            ("book.epub", DOCUMENT, "DOC"),
+            ("notes.org", FILE, "TXT"),
+            ("app.log", FILE, "TXT"),
+            ("table.csv", SPREADSHEET, "TBL"),
+            ("deck.key", PRESENTATION, "PPT"),
+            ("vector.svg", IMAGE, "IMG"),
+            ("track.mp3", AUDIO, "AUD"),
+            ("clip.mp4", VIDEO, "VID"),
+            ("bundle.zip", ARCHIVE, "ARC"),
+            ("main.rs", CODE, "CODE"),
+            ("config.json", DATA, "DATA"),
+            ("serif.ttf", TEXT, "FONT"),
+        ];
+        for mode in [
+            IconMode::Nerd,
+            IconMode::Unicode,
+            IconMode::Emoji,
+            IconMode::None,
+        ] {
+            for (name, expected_icon, expected_label) in cases {
+                let id = format!("folder/{name}");
+                let (glyph, label, color) = super::super::note_file_glyph(&id, &theme, mode);
+                assert_eq!(glyph, expected_icon.char(mode), "{id}: {mode:?}");
+                assert_eq!(label, expected_label, "{id}: {mode:?}");
+                assert_eq!(
+                    super::super::note_file_glyph(&id.to_ascii_uppercase(), &theme, mode),
+                    (glyph, label, color),
+                    "{id}: case insensitive"
+                );
+                if mode == IconMode::None {
+                    assert!(super::super::note_file_icon(&id, &theme, mode).is_none());
+                } else {
+                    assert_ne!(glyph, UNKNOWN.char(mode), "{id}: {mode:?}");
+                }
+            }
+            for unknown in ["folder/raw.bin", "folder/mystery.xyz", "folder/noext"] {
+                let (glyph, label, _) = super::super::note_file_glyph(unknown, &theme, mode);
+                assert_eq!(glyph, UNKNOWN.char(mode), "{unknown}: {mode:?}");
+                assert_eq!(label, "?", "{unknown}: {mode:?}");
             }
         }
     }

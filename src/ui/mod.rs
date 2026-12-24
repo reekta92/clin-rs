@@ -71,7 +71,7 @@ pub(crate) fn note_file_glyph(
         .and_then(|ext| ext.to_str())
         .unwrap_or("");
     let (icon, label, color) = match ext.to_ascii_lowercase().as_str() {
-        "md" => (icons::MARKDOWN, "MD", theme.text),
+        "md" | "markdown" => (icons::MARKDOWN, "MD", theme.text),
         "txt" if note_id == "todo.txt" => (icons::SUCCESS, "TODO", theme.success),
         "txt" => (icons::FILE, "TXT", theme.text),
         "doc" => (icons::WORD, "DOC", theme.text),
@@ -92,6 +92,47 @@ pub(crate) fn note_file_glyph(
         "jpg" | "jpeg" => (icons::JPEG, "JPEG", theme.warning),
         "gif" => (icons::GIF, "GIF", theme.warning),
         "webp" => (icons::WEBP, "WEBP", theme.warning),
+        // Categorical icons for unsupported filetypes
+        "pdf" | "rtf" | "epub" | "mobi" | "azw" | "azw3" | "djvu" | "pages" | "trelby"
+        | "fountain" | "fdx" | "tex" | "latex" | "bib" | "typ" | "typst" | "abw" | "wpd"
+        | "wps" | "xps" | "oxps" | "fb2" | "cbr" | "cbz" => (icons::DOCUMENT, "DOC", theme.text),
+        "log" | "rst" | "org" | "adoc" | "asciidoc" | "mdx" | "srt" | "vtt" | "sub" | "diff"
+        | "patch" | "nfo" | "ics" | "vcf" => (icons::FILE, "TXT", theme.text),
+        "csv" | "tsv" | "numbers" | "xlsm" | "xlsb" | "fods" => {
+            (icons::SPREADSHEET, "TBL", theme.success)
+        }
+        "key" | "pps" | "ppsx" | "fodp" => (icons::PRESENTATION, "PPT", theme.warning),
+        "bmp" | "ico" | "svg" | "tif" | "tiff" | "avif" | "heic" | "heif" | "jxl" | "psd"
+        | "xcf" | "kra" | "raw" | "cr2" | "nef" | "arw" | "dng" | "ppm" | "pgm" | "pbm" | "pnm"
+        | "tga" | "exr" | "hdr" | "qoi" | "dds" | "eps" | "ai" => {
+            (icons::IMAGE, "IMG", theme.warning)
+        }
+        "mp3" | "wav" | "flac" | "ogg" | "oga" | "opus" | "m4a" | "aac" | "wma" | "aif"
+        | "aiff" | "mid" | "midi" | "alac" | "amr" | "mka" | "weba" => {
+            (icons::AUDIO, "AUD", theme.accent)
+        }
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" | "ogv"
+        | "3gp" | "vob" | "mts" => (icons::VIDEO, "VID", theme.accent),
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" | "xz" | "txz" | "zst" | "tzst" | "7z"
+        | "rar" | "lz" | "lz4" | "lzma" | "cab" | "iso" | "dmg" | "deb" | "rpm" | "apk" | "jar"
+        | "war" | "ear" | "whl" | "appimage" => (icons::ARCHIVE, "ARC", theme.warning),
+        "rs" | "py" | "pyi" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "c" | "h" | "cc"
+        | "cpp" | "cxx" | "hpp" | "hxx" | "cs" | "java" | "kt" | "kts" | "scala" | "go" | "rb"
+        | "php" | "swift" | "m" | "mm" | "zig" | "nim" | "lua" | "pl" | "pm" | "r" | "jl"
+        | "hs" | "ml" | "mli" | "ex" | "exs" | "erl" | "hrl" | "clj" | "cljs" | "el" | "lisp"
+        | "scm" | "dart" | "v" | "sv" | "vhd" | "vhdl" | "asm" | "s" | "sh" | "bash" | "zsh"
+        | "fish" | "ps1" | "bat" | "cmd" | "awk" | "sed" | "html" | "htm" | "xhtml" | "css"
+        | "scss" | "sass" | "less" | "vue" | "svelte" | "astro" | "nix" | "cmake" | "mk"
+        | "gradle" | "groovy" | "tf" | "hcl" | "proto" | "graphql" | "gql" | "glsl" | "wgsl"
+        | "hlsl" | "sol" | "elm" | "gleam" | "odin" | "f90" | "f95" | "for" | "pas" | "d" => {
+            (icons::CODE, "CODE", theme.accent)
+        }
+        "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "xml"
+        | "plist" | "ini" | "cfg" | "conf" | "env" | "properties" | "sql" | "sqlite"
+        | "sqlite3" | "db" | "dbf" | "mdb" | "parquet" | "avro" | "arrow" | "lock" => {
+            (icons::DATA, "DATA", theme.accent)
+        }
+        "ttf" | "otf" | "woff" | "woff2" | "eot" => (icons::TEXT, "FONT", theme.muted),
         _ => (icons::UNKNOWN, "?", theme.text),
     };
     (icon.char(mode), label, color)
