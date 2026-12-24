@@ -2569,7 +2569,6 @@ pub(crate) fn aligned_cursor_target(
     tab_len: u8,
 ) -> Option<(usize, usize)> {
     use crate::config::TextAlignment;
-    use unicode_width::UnicodeWidthChar;
 
     let visual_idx = viewport_row as usize + screen_row as usize;
     if visual_idx >= rows.len() {
@@ -2579,30 +2578,20 @@ pub(crate) fn aligned_cursor_target(
     let row = rows[visual_idx];
     let line = lines.get(row.source_line)?;
 
+    let start_byte = char_to_byte(line, row.start_char);
+    let end_byte = char_to_byte(line, row.end_char);
+    let fragment = &line[start_byte..end_byte];
     let mut display_cells = Vec::new(); // (cell_idx, char_idx)
     let mut display_width = 0usize;
+    let mut char_offset = 0usize;
 
-    for (offset, ch) in line
-        .chars()
-        .skip(row.start_char)
-        .take(row.end_char.saturating_sub(row.start_char))
-        .enumerate()
-    {
-        let width = if ch == '\t' {
-            if tab_len == 0 {
-                0
-            } else {
-                let tab = usize::from(tab_len);
-                tab - (display_width % tab)
-            }
-        } else {
-            ch.width().unwrap_or(0)
-        };
-
+    for grapheme in UnicodeSegmentation::graphemes(fragment, true) {
+        let width = grapheme_display_width(grapheme, display_width, tab_len);
         for _ in 0..width {
-            display_cells.push((display_width, offset));
+            display_cells.push((display_width, char_offset));
             display_width += 1;
         }
+        char_offset += grapheme.chars().count();
     }
 
     // Find content width (exclude trailing space cells)
@@ -2963,6 +2952,8 @@ pub fn overlay_markdown_highlight(frame: &mut Frame, app: &mut App, area: Rect) 
     }
     let base_bg = app.app_theme.bg.unwrap_or(ratatui::style::Color::Reset);
     let visible_start = usize::from(e.body_viewport_row);
+    let cursor = e.body.cursor();
+    let selection = e.body.selection_range();
     let hl = e
         .source_highlighter
         .as_mut()
@@ -2992,6 +2983,28 @@ pub fn overlay_markdown_highlight(frame: &mut Frame, app: &mut App, area: Rect) 
         let styles = e.md_highlight_memo.get_or_insert(key, || {
             hl.highlight_line(line, row.source_line, is_todo_txt).into()
         });
+        let cursor_col = (cursor.row == row.source_line
+            && cursor.col >= row.start_char
+            && cursor.col < row.end_char)
+            .then(|| cursor.col - row.start_char);
+        let selection_cols = selection.and_then(|(sel_start, sel_end)| {
+            if row.source_line < sel_start.row || row.source_line > sel_end.row {
+                return None;
+            }
+            let s = if row.source_line == sel_start.row {
+                sel_start.col
+            } else {
+                row.start_char
+            };
+            let end = if row.source_line == sel_end.row {
+                sel_end.col
+            } else {
+                row.end_char
+            };
+            let cs = s.clamp(row.start_char, row.end_char) - row.start_char;
+            let ce = end.clamp(row.start_char, row.end_char) - row.start_char;
+            (cs < ce).then_some((cs, ce))
+        });
         apply_visual_row_highlight(
             buf,
             inner.top().saturating_add(offset as u16),
@@ -3004,7 +3017,31 @@ pub fn overlay_markdown_highlight(frame: &mut Frame, app: &mut App, area: Rect) 
             tab_len,
             horizontal_scroll.saturating_sub(usize::from(gutter)),
             base_bg,
+            cursor_col,
+            selection_cols,
         );
+    }
+}
+
+fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn grapheme_display_width(grapheme: &str, display_width: usize, tab_len: u8) -> usize {
+    use ratatui::buffer::CellWidth as _;
+    if grapheme == "\t" {
+        if tab_len == 0 {
+            0
+        } else {
+            let tab = usize::from(tab_len);
+            tab - (display_width % tab)
+        }
+    } else if grapheme.contains(char::is_control) {
+        0
+    } else {
+        usize::from(grapheme.cell_width())
     }
 }
 
@@ -3021,48 +3058,78 @@ fn apply_visual_row_highlight(
     tab_len: u8,
     horizontal_scroll: usize,
     base_bg: ratatui::style::Color,
+    cursor_col: Option<usize>,
+    selection_cols: Option<(usize, usize)>,
 ) {
     if start_char >= end_char || styles.is_empty() {
         return;
     }
+    let start_byte = char_to_byte(source, start_char);
+    let end_byte = char_to_byte(source, end_char);
+    let fragment = &source[start_byte..end_byte];
+    let frag_chars = end_char.saturating_sub(start_char);
+
+    // Mirror ratatui-textarea's span boundaries so multi-char graphemes split by cursor/selection
+    // still advance x by the exact cells ratatui rendered.
+    let mut cuts = [0usize; 6];
+    let mut cut_len = 1usize;
+    let mut push_cut = |rel: usize| {
+        if rel > 0 && rel < frag_chars && cut_len + 1 < cuts.len() {
+            cuts[cut_len] = rel;
+            cut_len += 1;
+        }
+    };
+    if let Some(col) = cursor_col {
+        push_cut(col);
+        push_cut(col.saturating_add(1));
+    }
+    if let Some((sel_start, sel_end)) = selection_cols {
+        push_cut(sel_start);
+        push_cut(sel_end);
+    }
+    cuts[cut_len] = frag_chars;
+    cut_len += 1;
+    cuts[..cut_len].sort_unstable();
+
     let mut x = x_start;
     let mut display_width = 0usize;
-    for (offset, ch) in source
-        .chars()
-        .skip(start_char)
-        .take(end_char.saturating_sub(start_char))
-        .enumerate()
-    {
-        let style_index = start_char + offset;
-        let Some(style) = styles.get(style_index) else {
-            break;
-        };
-        let width = if ch == '\t' {
-            if tab_len == 0 {
-                0
-            } else {
-                let tab = usize::from(tab_len);
-                tab - (display_width % tab)
-            }
-        } else {
-            ch.width().unwrap_or(0)
-        };
-        for column in display_width..display_width + width {
-            if column < horizontal_scroll {
-                continue;
-            }
-            if x >= x_end {
-                return;
-            }
-            if let Some(cell) = buf.cell_mut((x, y))
-                && !cell.modifier.contains(ratatui::style::Modifier::REVERSED)
-                && cell.bg == base_bg
-            {
-                cell.set_style(*style);
-            }
-            x = x.saturating_add(1);
+    let mut cur_char = 0usize;
+    let mut cur_byte = 0usize;
+    for pair in cuts[..cut_len].windows(2) {
+        let (sub_start, sub_end) = (pair[0], pair[1]);
+        if sub_start == sub_end {
+            continue;
         }
-        display_width += width;
+        let sub_start_byte = cur_byte;
+        let sub_end_byte =
+            sub_start_byte + char_to_byte(&fragment[sub_start_byte..], sub_end - cur_char);
+        let sub = &fragment[sub_start_byte..sub_end_byte];
+        let mut char_idx = start_char + sub_start;
+        for grapheme in UnicodeSegmentation::graphemes(sub, true) {
+            let Some(style) = styles.get(char_idx) else {
+                return;
+            };
+            let width = grapheme_display_width(grapheme, display_width, tab_len);
+            for column in display_width..display_width + width {
+                if column < horizontal_scroll {
+                    continue;
+                }
+                if x >= x_end {
+                    return;
+                }
+                if let Some(cell) = buf.cell_mut((x, y))
+                    && !cell.modifier.contains(ratatui::style::Modifier::REVERSED)
+                    && cell.bg == base_bg
+                {
+                    cell.set_style(*style);
+                }
+                x = x.saturating_add(1);
+            }
+            display_width += width;
+            char_idx += grapheme.chars().count();
+        }
+        cur_char = sub_end;
+        cur_byte = sub_end_byte;
     }
 }
 
@@ -3866,5 +3933,134 @@ mod markdown_highlight_tests {
                 .symbol(),
             "h"
         );
+    }
+
+    #[test]
+    fn markdown_highlight_tracks_vs16_and_zwj_emoji_widths() {
+        let _lock = crate::config::ConfigTestGuard::lock();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = crate::app::App::new(storage(temp.path())).expect("app");
+        app.editor.show_line_numbers = false;
+        let lines = vec![
+            "## \u{1F3D5}\u{FE0F} Activity".to_string(),
+            "### \u{1F6B6}\u{200D}\u{27A1}\u{FE0F} heading".to_string(),
+            "- [ ] \u{1F399}\u{FE0F} **bold**".to_string(),
+            "cursor line".to_string(),
+        ];
+        app.editor.body = EditorDocument::from_lines(lines);
+        app.editor
+            .body
+            .move_cursor(ratatui_textarea::CursorMove::Jump(3, 0));
+
+        let mut hl = crate::markdown::SourceHighlighter::new(
+            &app.app_theme,
+            app.config.editor.ghost_syntax,
+            app.config.editor.extended_markdown_features,
+        );
+        hl.rescan(app.editor.body.lines());
+        let h2_style = *hl
+            .highlight_line(&app.editor.body.lines()[0], 0, false)
+            .last()
+            .expect("h2 style");
+        let h3_style = *hl
+            .highlight_line(&app.editor.body.lines()[1], 1, false)
+            .last()
+            .expect("h3 style");
+        let h2_fg = h2_style.fg.expect("h2 fg");
+        let h2_bg = h2_style.bg.expect("h2 bg");
+        let h3_fg = h3_style.fg.expect("h3 fg");
+        let h3_bg = h3_style.bg.expect("h3 bg");
+        let base_bg = app.app_theme.bg.unwrap_or(Color::Reset);
+
+        let area = Rect::new(0, 0, 30, 6);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).expect("term");
+        terminal
+            .draw(|frame| {
+                render_editor_document_with_theme(
+                    frame,
+                    &mut app.editor.body,
+                    area,
+                    &app.app_theme,
+                    true,
+                    false,
+                    Block::default(),
+                    app.app_theme.bg_style(),
+                );
+                overlay_markdown_highlight(frame, &mut app, area);
+            })
+            .expect("draw");
+
+        let buf = terminal.backend().buffer();
+        // Row 0: "## 🏕️ Activity" -> 'y' at x = 13 must receive h2 style (not uncolored).
+        let y_cell = buf.cell((13, 0)).expect("y cell");
+        assert_eq!(y_cell.symbol(), "y");
+        assert_eq!(y_cell.fg, h2_fg);
+        assert_eq!(y_cell.bg, h2_bg);
+        assert_eq!(buf.cell((14, 0)).expect("after y").bg, base_bg);
+
+        // Row 1: "### 🚶‍➡️ heading" -> 'g' at x = 13 gets h3 style and cell 14 stays base_bg.
+        let g_cell = buf.cell((13, 1)).expect("g cell");
+        assert_eq!(g_cell.symbol(), "g");
+        assert_eq!(g_cell.fg, h3_fg);
+        assert_eq!(g_cell.bg, h3_bg);
+        assert_eq!(buf.cell((14, 1)).expect("after g").bg, base_bg);
+
+        // Row 2: "- [ ] 🎙️ **bold**" -> every letter of "bold" gets BOLD modifier.
+        for (x, expected) in [(11u16, "b"), (12, "o"), (13, "l"), (14, "d")] {
+            let cell = buf.cell((x, 2)).expect("bold cell");
+            assert_eq!(cell.symbol(), expected);
+            assert!(
+                cell.modifier.contains(Modifier::BOLD),
+                "expected BOLD on {expected:?} at x={x}"
+            );
+        }
+
+        // Cursor on 🚶 (col 4) splits 🚶‍➡️ into 🚶 + ➡️ in ratatui-textarea; trailing 'g' still colored.
+        app.editor
+            .body
+            .move_cursor(ratatui_textarea::CursorMove::Jump(1, 4));
+        terminal
+            .draw(|frame| {
+                render_editor_document_with_theme(
+                    frame,
+                    &mut app.editor.body,
+                    area,
+                    &app.app_theme,
+                    true,
+                    false,
+                    Block::default(),
+                    app.app_theme.bg_style(),
+                );
+                overlay_markdown_highlight(frame, &mut app, area);
+            })
+            .expect("draw split cursor");
+        let buf = terminal.backend().buffer();
+        let split_g = buf.cell((15, 1)).expect("split g cell");
+        assert_eq!(split_g.symbol(), "g");
+        assert_eq!(split_g.fg, h3_fg);
+        assert_eq!(split_g.bg, h3_bg);
+    }
+
+    #[test]
+    fn aligned_cursor_target_handles_vs16_emoji() {
+        let line = "\u{1F3D5}\u{FE0F} ab".to_string(); // width 2 + 1 + 1 + 1 = 5
+        let lines = vec![line.clone()];
+        let rows = vec![crate::editor::EditorVisualRow {
+            source_line: 0,
+            start_char: 0,
+            end_char: line.chars().count(),
+        }];
+        // Right-aligned in width 10 -> starts at col 5: 🏕️ at 5..7, ' ' at 7, 'a' at 8, 'b' at 9.
+        let target = aligned_cursor_target(
+            &lines,
+            &rows,
+            0,
+            0,
+            8,
+            10,
+            crate::config::TextAlignment::Right,
+            4,
+        );
+        assert_eq!(target, Some((0, 3))); // 'a' is char index 3 (after 🏕, VS16, space)
     }
 }
