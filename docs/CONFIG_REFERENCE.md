@@ -781,6 +781,9 @@ edit a property.
 | `delete_connection` | `d` | Delete connection |
 | `rename_node` | `r` | Rename selected node |
 | `resize_mode` | `s` | Enter resize mode |
+| `copy_nodes` | `y` | Copy selected node(s) |
+| `paste_nodes` | `v` | Paste copied node(s) |
+| `duplicate_nodes` | `u` | Duplicate selected node(s) |
 | `set_color` | `o` | Set color of selected node(s) |
 | `delete_node` | `x` | Delete selected node(s) |
 | `delete_all_connections` | `b` | Delete all connections |

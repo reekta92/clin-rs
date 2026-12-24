@@ -309,6 +309,9 @@ pub fn canvas_action_meta(a: CanvasAction) -> HelpMeta {
         }
         CanvasAction::RenameNode => meta("Editing", "Rename selected node"),
         CanvasAction::ResizeMode => meta("Editing", "Enter resize mode"),
+        CanvasAction::CopyNodes => meta("Editing", "Copy selected node(s)"),
+        CanvasAction::PasteNodes => meta("Editing", "Paste copied node(s)"),
+        CanvasAction::DuplicateNodes => meta("Editing", "Duplicate selected node(s)"),
         CanvasAction::SetColor => meta("Editing", "Set color of selected node(s)"),
         CanvasAction::DeleteNode => meta("Editing", "Delete selected node(s)"),
         CanvasAction::AddTextNode => meta("Editing", "Add text node at cursor"),

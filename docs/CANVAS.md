@@ -116,6 +116,8 @@ Compatibility is not a guarantee of lossless round-tripping every Obsidian prope
 | `+` / `-` | Zoom in / out |
 | `a` | Open context menu (add node / edge) |
 | `Enter` | Edit selected text node |
+| `y` / `v` | Copy / paste selected node(s) and internal edges |
+| `u` | Duplicate selected node(s) and internal edges |
 | `x` | Delete selected node(s) |
 | `d` | Start connection deletion |
 | `Esc` | Deselect / exit canvas |

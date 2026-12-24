@@ -213,11 +213,13 @@ purge; that UI is not represented by the action registry.
 | keybind | `canvas.close_editor` | Excluded — Menu: tool selection or confirmation gesture; use explicit saved-data payloads instead. |
 | keybind | `canvas.close_editor_alt` | Excluded — Menu: tool selection or confirmation gesture; use explicit saved-data payloads instead. |
 | keybind | `canvas.confirm_resize` | Excluded — Menu: tool selection or confirmation gesture; use explicit saved-data payloads instead. |
+| keybind | `canvas.copy_nodes` | Excluded — Unsaved buffer: text, clipboard, or setup draft state; publish explicit saved payloads instead. |
 | keybind | `canvas.create_connection` | `canvas edges add` |
 | keybind | `canvas.cycle_focus` | Excluded — Session: active view, focus, navigation, or popup state; live TUI/IPC is outside scope. |
 | keybind | `canvas.delete_all_connections` | `canvas edges delete` |
 | keybind | `canvas.delete_connection` | `canvas edges delete` |
 | keybind | `canvas.delete_node` | `canvas nodes delete` |
+| keybind | `canvas.duplicate_nodes` | `canvas nodes add`, `canvas edges add` |
 | keybind | `canvas.edit_or_connect` | `canvas nodes update`, `canvas edges add` — Explicit payloads; editor/connection-mode state is excluded. |
 | keybind | `canvas.editor_unfocus` | Excluded — Menu: tool selection or confirmation gesture; use explicit saved-data payloads instead. |
 | keybind | `canvas.help` | Excluded — Session: active view, focus, navigation, or popup state; live TUI/IPC is outside scope. |
@@ -230,6 +232,7 @@ purge; that UI is not represented by the action registry.
 | keybind | `canvas.move_right` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
 | keybind | `canvas.move_up` | Excluded — Cursor: movement, selection, expansion, or search within the active view. |
 | keybind | `canvas.open_context_menu` | Excluded — Menu: tool selection or confirmation gesture; use explicit saved-data payloads instead. |
+| keybind | `canvas.paste_nodes` | Excluded — Unsaved buffer: text, clipboard, or setup draft state; publish explicit saved payloads instead. |
 | keybind | `canvas.quit` | Excluded — Session: active view, focus, navigation, or popup state; live TUI/IPC is outside scope. |
 | keybind | `canvas.redo` | Excluded — Undo: history belongs to a running session; saved commands use revisions and explicit payloads. |
 | keybind | `canvas.rename_cancel` | Excluded — Menu: tool selection or confirmation gesture; use explicit saved-data payloads instead. |

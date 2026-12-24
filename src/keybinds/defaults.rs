@@ -202,6 +202,9 @@ const DEFAULT_CANVAS: &[(CanvasAction, &[&str])] = &[
     (CanvasAction::DeleteConnection, &["d"]),
     (CanvasAction::RenameNode, &["r"]),
     (CanvasAction::ResizeMode, &["s"]),
+    (CanvasAction::CopyNodes, &["y"]),
+    (CanvasAction::PasteNodes, &["v"]),
+    (CanvasAction::DuplicateNodes, &["u"]),
     (CanvasAction::SetColor, &["o"]),
     (CanvasAction::DeleteNode, &["x"]),
     (CanvasAction::DeleteAllConnections, &["b"]),
@@ -832,6 +835,35 @@ mod tests {
             ),
         ] {
             assert!(!keybinds.matches_draw(action, &key), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn canvas_copy_paste_duplicate_bindings_exist_in_every_preset() {
+        for preset in [
+            KeybindPreset::Default,
+            KeybindPreset::Helix,
+            KeybindPreset::Vim,
+            KeybindPreset::Emacs,
+        ] {
+            let keybinds = preset.base_keybinds();
+            for (action, ch) in [
+                (CanvasAction::CopyNodes, 'y'),
+                (CanvasAction::PasteNodes, 'v'),
+                (CanvasAction::DuplicateNodes, 'u'),
+            ] {
+                let event = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+                assert!(
+                    keybinds.matches_canvas(action, &event),
+                    "{preset}/{action:?}"
+                );
+                for other in CanvasAction::iter().filter(|a| *a != action) {
+                    assert!(
+                        !keybinds.matches_canvas(other, &event),
+                        "{preset}: '{ch}' collided with {other:?}"
+                    );
+                }
+            }
         }
     }
 }

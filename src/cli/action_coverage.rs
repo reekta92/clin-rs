@@ -757,6 +757,8 @@ fn canvas(action: CanvasAction) -> Coverage {
         CanvasAction::RenameNode | CanvasAction::ResizeMode => {
             Command(&["canvas nodes update"], "")
         }
+        CanvasAction::CopyNodes | CanvasAction::PasteNodes => Excluded(BUFFER),
+        CanvasAction::DuplicateNodes => Command(&["canvas nodes add", "canvas edges add"], ""),
         CanvasAction::SetColor => Command(&["canvas nodes update", "canvas edges update"], ""),
         CanvasAction::DeleteNode => Command(&["canvas nodes delete"], ""),
         CanvasAction::AddTextNode | CanvasAction::AddGroup | CanvasAction::AddImageNode => {

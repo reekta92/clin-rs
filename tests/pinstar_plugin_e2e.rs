@@ -45,6 +45,7 @@ fn make_plugin(canvas_content: &str) -> (PinstarPlugin, std::path::PathBuf) {
             crossterm::event::KeyCode::Char('u'),
         )],
     );
+    keybinds.canvas.remove(&CanvasAction::DuplicateNodes);
     keybinds.canvas.remove(&CanvasAction::ZoomOut);
     keybinds.canvas.insert(
         CanvasAction::AddTextNode,
@@ -359,4 +360,76 @@ fn ocr_insert_file_node_renders() {
             plugin.overlay_render(frame, frame.area(), &mut app);
         })
         .expect("render with image FileNode must not panic");
+}
+
+#[test]
+fn canvas_copy_paste_and_duplicate_keybinds_and_context_menu_save_eagerly() -> anyhow::Result<()> {
+    let (path, storage) = temp_canvas(
+        r#"{"nodes":[{"type":"text","id":"a","x":10,"y":20,"width":200,"height":100,"text":"A"},
+                     {"type":"text","id":"b","x":260,"y":20,"width":200,"height":100,"text":"B"}],
+            "edges":[{"id":"e1","fromNode":"a","toNode":"b"}]}"#,
+    );
+    let mut plugin = PinstarPlugin::new(
+        &path,
+        &clin::config::ClinConfig::default(),
+        Keybinds::default(),
+        clin::keybinds::KeyMatcher::new(),
+        None,
+        &storage.data_dir,
+    )?;
+    let mut app = test_app();
+
+    // Empty selection/clipboard report helpful statuses without mutating canvas.
+    plugin.overlay_handle_event(key('y'), &mut app, AREA)?;
+    assert_eq!(app.status, "Select a node first to copy");
+    plugin.overlay_handle_event(key('v'), &mut app, AREA)?;
+    assert_eq!(app.status, "Nothing to paste");
+    plugin.overlay_handle_event(key('u'), &mut app, AREA)?;
+    assert_eq!(app.status, "Select a node first to duplicate");
+
+    // Multi-select both connected nodes, copy ('y'), and paste ('v') via keybinds.
+    let mut extra = std::collections::HashSet::new();
+    extra.insert("b".into());
+    plugin.state.selection.replace_set(extra, Some("a".into()));
+
+    plugin.overlay_handle_event(key('y'), &mut app, AREA)?;
+    assert_eq!(app.status, "Copied selection");
+    assert!(plugin.state.has_clipboard());
+
+    plugin.overlay_handle_event(key('v'), &mut app, AREA)?;
+    assert_eq!(app.status, "Pasted selection");
+    assert_eq!(plugin.state.data.nodes.len(), 4);
+    assert_eq!(plugin.state.data.edges.len(), 2);
+
+    // Duplicate ('u') clones current selection eagerly onto disk.
+    plugin.overlay_handle_event(key('u'), &mut app, AREA)?;
+    assert_eq!(plugin.state.data.nodes.len(), 6);
+    assert_eq!(plugin.state.data.edges.len(), 3);
+
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved["nodes"].as_array().expect("nodes").len(), 6);
+    assert_eq!(saved["edges"].as_array().expect("edges").len(), 3);
+
+    // Empty-space context menu exposes Paste ('v') and places clipboard at menu cursor.
+    plugin.state.selection.clear();
+    plugin.state.open_context_menu(10, 10, 500.0, 600.0);
+    assert!(
+        plugin
+            .state
+            .context_menu
+            .as_ref()
+            .expect("canvas menu")
+            .items
+            .iter()
+            .any(|item| item.label == "Paste")
+    );
+    plugin.overlay_handle_event(key('v'), &mut app, AREA)?;
+    assert_eq!(plugin.state.data.nodes.len(), 8);
+    assert_eq!(plugin.state.data.edges.len(), 4);
+
+    // Single-step undo removes the context-menu paste cleanly.
+    plugin.state.undo()?;
+    assert_eq!(plugin.state.data.nodes.len(), 6);
+    assert_eq!(plugin.state.data.edges.len(), 3);
+    Ok(())
 }

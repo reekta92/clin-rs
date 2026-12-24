@@ -2967,9 +2967,9 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinstar"
-version = "1.1.7"
+version = "1.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c4f4f963e7e260b72c9e738f91d73e7dd7aad999843238780d06b91b3e95132"
+checksum = "2afccba9a428a21866bc03333ddd2391b9a30a94a2e326cc645fb3e8570775ac"
 dependencies = [
  "anyhow",
  "crossterm",
