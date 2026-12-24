@@ -93,32 +93,6 @@ impl EditorVisualRowCache {
     }
 }
 
-#[cfg(test)]
-mod scroll_tests {
-    use super::{EditorVisualRow, EditorVisualRowCache};
-
-    #[test]
-    fn visual_rows_map_to_source_and_wrapped_offset() {
-        let cache = EditorVisualRowCache {
-            key: None,
-            rows: [0, 0, 0, 1, 2, 2]
-                .into_iter()
-                .map(|source_line| EditorVisualRow {
-                    source_line,
-                    start_char: 0,
-                    end_char: 1,
-                })
-                .collect(),
-        };
-        assert_eq!(cache.source_position(0), (0, 0));
-        assert_eq!(cache.source_position(2), (0, 2));
-        assert_eq!(cache.source_position(3), (1, 0));
-        assert_eq!(cache.source_position(5), (2, 1));
-        assert_eq!(cache.source_position(99), (2, 0));
-        assert_eq!(EditorVisualRowCache::default().source_position(0), (0, 0));
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AutosaveStatus {
     #[default]
@@ -429,5 +403,31 @@ impl NoteEditor {
     }
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::{EditorVisualRow, EditorVisualRowCache};
+
+    #[test]
+    fn visual_rows_map_to_source_and_wrapped_offset() {
+        let cache = EditorVisualRowCache {
+            key: None,
+            rows: [0, 0, 0, 1, 2, 2]
+                .into_iter()
+                .map(|source_line| EditorVisualRow {
+                    source_line,
+                    start_char: 0,
+                    end_char: 1,
+                })
+                .collect(),
+        };
+        assert_eq!(cache.source_position(0), (0, 0));
+        assert_eq!(cache.source_position(2), (0, 2));
+        assert_eq!(cache.source_position(3), (1, 0));
+        assert_eq!(cache.source_position(5), (2, 1));
+        assert_eq!(cache.source_position(99), (2, 0));
+        assert_eq!(EditorVisualRowCache::default().source_position(0), (0, 0));
     }
 }
