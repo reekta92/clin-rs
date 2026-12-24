@@ -534,72 +534,6 @@ impl std::fmt::Display for NotesSection {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::str::FromStr;
-
-    #[test]
-    fn new_themes_round_trip() {
-        let cases = [
-            ("catppuccin_frappe", Theme::CatppuccinFrappe),
-            ("catppuccin_macchiato", Theme::CatppuccinMacchiato),
-            ("rose_pine_moon", Theme::RosePineMoon),
-            ("gruvbox_material", Theme::GruvboxMaterial),
-            ("github_dark", Theme::GithubDark),
-            ("ayu_mirage", Theme::AyuMirage),
-            ("synthwave", Theme::Synthwave),
-            ("material", Theme::Material),
-        ];
-        for (s, variant) in cases {
-            assert_eq!(Theme::from_str(s).unwrap(), variant, "parse {s}");
-            assert_eq!(variant.to_string(), s, "display {s}");
-        }
-        // Concatenated aliases parse to the same variant.
-        assert_eq!(Theme::from_str("githubdark").unwrap(), Theme::GithubDark);
-        assert_eq!(Theme::from_str("synthwave84").unwrap(), Theme::Synthwave);
-        assert_eq!(Theme::from_str("material_theme").unwrap(), Theme::Material);
-    }
-
-    #[test]
-    fn unknown_theme_still_errors() {
-        assert!(Theme::from_str("not_a_theme").is_err());
-    }
-
-    #[test]
-    fn hint_bar_style_round_trip() {
-        for s in HintBarStyle::ALL {
-            assert_eq!(
-                HintBarStyle::from_index(s.index()),
-                s,
-                "from_index roundtrip for {:?}",
-                s
-            );
-        }
-        // Names must be unique.
-        let mut names: Vec<&str> = HintBarStyle::ALL.iter().map(|s| s.name()).collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(
-            names.len(),
-            HintBarStyle::ALL.len(),
-            "name() values not unique"
-        );
-        // Config strings must be unique.
-        let mut cfg: Vec<&str> = HintBarStyle::ALL
-            .iter()
-            .map(|s| s.as_config_str())
-            .collect();
-        cfg.sort_unstable();
-        cfg.dedup();
-        assert_eq!(
-            cfg.len(),
-            HintBarStyle::ALL.len(),
-            "as_config_str() values not unique"
-        );
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeScale {
     Automatic,
@@ -706,5 +640,71 @@ impl TextAlignment {
             Self::Right => "Align: Right",
             Self::Justified => "Align: Justified",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn new_themes_round_trip() {
+        let cases = [
+            ("catppuccin_frappe", Theme::CatppuccinFrappe),
+            ("catppuccin_macchiato", Theme::CatppuccinMacchiato),
+            ("rose_pine_moon", Theme::RosePineMoon),
+            ("gruvbox_material", Theme::GruvboxMaterial),
+            ("github_dark", Theme::GithubDark),
+            ("ayu_mirage", Theme::AyuMirage),
+            ("synthwave", Theme::Synthwave),
+            ("material", Theme::Material),
+        ];
+        for (s, variant) in cases {
+            assert_eq!(Theme::from_str(s).unwrap(), variant, "parse {s}");
+            assert_eq!(variant.to_string(), s, "display {s}");
+        }
+        // Concatenated aliases parse to the same variant.
+        assert_eq!(Theme::from_str("githubdark").unwrap(), Theme::GithubDark);
+        assert_eq!(Theme::from_str("synthwave84").unwrap(), Theme::Synthwave);
+        assert_eq!(Theme::from_str("material_theme").unwrap(), Theme::Material);
+    }
+
+    #[test]
+    fn unknown_theme_still_errors() {
+        assert!(Theme::from_str("not_a_theme").is_err());
+    }
+
+    #[test]
+    fn hint_bar_style_round_trip() {
+        for s in HintBarStyle::ALL {
+            assert_eq!(
+                HintBarStyle::from_index(s.index()),
+                s,
+                "from_index roundtrip for {:?}",
+                s
+            );
+        }
+        // Names must be unique.
+        let mut names: Vec<&str> = HintBarStyle::ALL.iter().map(|s| s.name()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            HintBarStyle::ALL.len(),
+            "name() values not unique"
+        );
+        // Config strings must be unique.
+        let mut cfg: Vec<&str> = HintBarStyle::ALL
+            .iter()
+            .map(|s| s.as_config_str())
+            .collect();
+        cfg.sort_unstable();
+        cfg.dedup();
+        assert_eq!(
+            cfg.len(),
+            HintBarStyle::ALL.len(),
+            "as_config_str() values not unique"
+        );
     }
 }
