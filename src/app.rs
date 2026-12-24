@@ -35,7 +35,6 @@ use std::time::{Duration, Instant};
 
 use crate::keybinds::Keybinds;
 use crate::storage::{Note, NoteSummary, Storage};
-use crate::templates::Template;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -338,21 +337,11 @@ impl App {
         preview_render_cols(self.editor.last_preview_pane_width, self.preview_wrap)
     }
     pub fn rebuild_note_index(&mut self) {
-        let now = crate::ui::now_unix_secs();
-        let custom_rules: &[crate::config::CustomSmartFolder] =
-            if self.config.features.smart_folders.is_enabled() {
-                &self.config.list.custom_smart_folders
-            } else {
-                &[]
-            };
-        let index = crate::note_index::NoteIndex::build(
-            self.notes_revision,
+        self.note_index = Some(catalog::index(
+            &self.config,
             &self.notes,
-            custom_rules,
-            now,
-            &self.config.features,
-        );
-        self.note_index = Some(index);
+            self.notes_revision,
+        ));
     }
 
     pub(crate) fn refresh_expired_smart_folders(&mut self) -> bool {
@@ -381,7 +370,6 @@ impl App {
     pub fn new(mut storage: Storage) -> Result<Self> {
         let bootstrap_config = crate::config::load().0.unwrap_or_default();
         storage.frontmatter_policy = bootstrap_config.notes.frontmatter.clone();
-        let notes_worker_pool = catalog::build_notes_worker_pool()?;
         let config_errors = bootstrap_config.validate();
         let (keybinds, keybind_warnings) =
             storage.load_keybinds_with_preset(bootstrap_config.core.keybind_preset);
@@ -434,51 +422,23 @@ impl App {
         let config_mtime =
             config_path.and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
 
-        let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel(32);
-        let (evt_tx, evt_rx) = std::sync::mpsc::sync_channel(4);
-        let catalog_generation = Arc::new(AtomicU64::new(1));
-
-        let load = crate::app::catalog::load_notes_blocking(
-            &storage,
-            &notes_worker_pool,
-            bootstrap_config.list.show_hidden_files,
-            &bootstrap_config.list.file_extensions,
-        )?;
-
-        let vault_id = crate::local_state::vault_identity_path(&storage.data_dir)?;
-        let digest = crate::paths::vault_cache_digest(&vault_id);
-        let app_paths =
+        let paths =
             crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())?;
-        let scoped_cache_path = app_paths.scoped_summary_cache_path(digest);
-
-        let notes = load.summaries;
-        let initial_complete = load.complete;
-        let catalog_folders = load.folders;
-        let note_stamps: HashMap<String, crate::storage::FileStamp> =
-            load.map.iter().map(|(k, (s, _))| (k.clone(), *s)).collect();
-
-        crate::app::catalog::spawn_catalog_worker(
-            storage.clone(),
-            notes_worker_pool.clone(),
-            scoped_cache_path,
-            digest,
-            bootstrap_config.list.show_hidden_files,
-            bootstrap_config.list.file_extensions.clone(),
-            load.map,
-            catalog_folders.clone(),
-            initial_complete,
-            catalog_generation.clone(),
-            cmd_rx,
-            evt_tx,
-        );
-
-        if !initial_complete {
-            let _ = cmd_tx.try_send(crate::app::catalog::CatalogCommand::Reconcile {
-                generation: 1,
-                show_hidden: bootstrap_config.list.show_hidden_files,
-                extensions: bootstrap_config.list.file_extensions.clone(),
-            });
-        }
+        let catalog::Catalog {
+            notes,
+            folders: catalog_folders,
+            stamps: note_stamps,
+            complete: initial_complete,
+            generation: catalog_generation,
+            commands: cmd_tx,
+            events: evt_rx,
+            pool: notes_worker_pool,
+        } = catalog::start(
+            &storage,
+            &bootstrap_config.list,
+            Some(&paths),
+            catalog::Startup::Blocking,
+        )?;
 
         let (message_tx, message_rx) = std::sync::mpsc::channel();
 
@@ -556,7 +516,7 @@ impl App {
                 storage.clone(),
                 notes_worker_pool.clone(),
                 search_query_generation.clone(),
-            ),
+            )?,
             search_debounce_deadline: None,
             search_query_generation,
             unsent_search_request: None,
@@ -657,14 +617,6 @@ impl App {
         let bootstrap_config = crate::config::load().0.unwrap_or_default();
         storage.frontmatter_policy = bootstrap_config.notes.frontmatter.clone();
         let config_errors = bootstrap_config.validate();
-        let notes_worker_pool = catalog::build_notes_worker_pool().unwrap_or_else(|_| {
-            Arc::new(
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(1)
-                    .build()
-                    .expect("single thread pool"),
-            )
-        });
         let (mut keybinds, keybind_warnings) =
             storage.load_keybinds_with_preset(bootstrap_config.core.keybind_preset);
 
@@ -718,57 +670,24 @@ impl App {
         let config_mtime =
             config_path.and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
 
-        let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel(32);
-        let (evt_tx, evt_rx) = std::sync::mpsc::sync_channel(4);
-        let catalog_generation = Arc::new(AtomicU64::new(1));
-
-        let vault_id = crate::local_state::vault_identity_path(&storage.data_dir)
-            .unwrap_or_else(|_| storage.data_dir.join("vault_id"));
-        let digest = crate::paths::vault_cache_digest(&vault_id);
-        let app_paths =
-            crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default());
-        let scoped_cache_path = app_paths
-            .as_ref()
-            .map(|p| p.scoped_summary_cache_path(digest))
-            .unwrap_or_default();
-
-        let (cached_summaries, cached_map, cached_folders) =
-            crate::app::catalog::load_persisted_note_cache(
-                &storage,
-                &scoped_cache_path,
-                digest,
-                bootstrap_config.list.show_hidden_files,
-                &bootstrap_config.list.file_extensions,
-            );
-
-        let initial_complete = false;
-        let notes = cached_summaries;
-        let catalog_folders = cached_folders;
-        let note_stamps: HashMap<String, crate::storage::FileStamp> = cached_map
-            .iter()
-            .map(|(k, (s, _))| (k.clone(), *s))
-            .collect();
-
-        crate::app::catalog::spawn_catalog_worker(
-            storage.clone(),
-            notes_worker_pool.clone(),
-            scoped_cache_path,
-            digest,
-            bootstrap_config.list.show_hidden_files,
-            bootstrap_config.list.file_extensions.clone(),
-            cached_map,
-            catalog_folders.clone(),
-            initial_complete,
-            catalog_generation.clone(),
-            cmd_rx,
-            evt_tx,
-        );
-
-        let _ = cmd_tx.try_send(crate::app::catalog::CatalogCommand::Reconcile {
-            generation: 1,
-            show_hidden: bootstrap_config.list.show_hidden_files,
-            extensions: bootstrap_config.list.file_extensions.clone(),
-        });
+        let paths =
+            crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())
+                .ok();
+        let catalog::Catalog {
+            notes,
+            folders: catalog_folders,
+            stamps: note_stamps,
+            complete: initial_complete,
+            generation: catalog_generation,
+            commands: cmd_tx,
+            events: evt_rx,
+            pool: notes_worker_pool,
+        } = catalog::start(
+            &storage,
+            &bootstrap_config.list,
+            paths.as_ref(),
+            catalog::Startup::Cached,
+        )?;
 
         let search_query_generation = Arc::new(AtomicU64::new(1));
 
@@ -845,7 +764,7 @@ impl App {
                 storage.clone(),
                 notes_worker_pool.clone(),
                 search_query_generation.clone(),
-            ),
+            )?,
             search_debounce_deadline: None,
             search_query_generation,
             unsent_search_request: None,
@@ -855,7 +774,7 @@ impl App {
             notes_with_subnotes: std::collections::HashSet::new(),
             subnotes_view_cache: Vec::new(),
             subnotes_view_cache_sig: 0,
-            initial_load_done: false,
+            initial_load_done: initial_complete,
             load_spinner_tick: 0,
             fs_event_rx: None,
             fs_overflow: Arc::new(AtomicBool::new(false)),
@@ -1733,25 +1652,9 @@ impl App {
                 let baseline = self.editor.template_source.as_ref().ok_or_else(|| {
                     anyhow::anyhow!("template baseline missing; reopen before saving")
                 })?;
-                let baseline = self.storage.template_snapshot(&path, baseline.clone())?;
-                let unchanged = baseline.source().replace("\r\n", "\n") == content;
-                let content = if unchanged {
-                    baseline.source().to_owned()
-                } else {
-                    content
-                };
-                let folder_config = crate::templates::is_folder_template_config(&path);
-                let destination = if folder_config || unchanged {
-                    path.clone()
-                } else {
-                    toml::from_str::<Template>(&content).map_or_else(
-                        |_| path.clone(),
-                        |template| self.storage.template_path(&template.name),
-                    )
-                };
-                let saved =
-                    self.storage
-                        .save_template_document_to(&baseline, &content, &destination)?;
+                let saved = self
+                    .storage
+                    .save_template_edit(&path, baseline.clone(), &content)?;
                 self.editor.template_edit_path = Some(self.storage.data_dir.join(saved.id()));
                 self.editor.template_source = Some(saved.source().to_owned());
                 Ok(())

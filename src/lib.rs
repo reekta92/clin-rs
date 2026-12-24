@@ -427,7 +427,7 @@ fn run_tui_session(app: &mut App) -> Result<()> {
     install_terminal_lifecycle();
     loop {
         let guard = crate::session::start_session(app);
-        let result = {
+        let result = (|| -> Result<_> {
             let _terminal_guard = TerminalGuard::enter(app.mouse_enabled)?;
             let backend = Vs16SafeBackend(ratatui::backend::CrosstermBackend::new(io::stdout()));
             let mut terminal = Terminal::new(backend).context("failed to create terminal")?;
@@ -453,12 +453,13 @@ fn run_tui_session(app: &mut App) -> Result<()> {
             if app.mode == ViewMode::Edit {
                 let _ = app.autosave();
             }
-            result
-        };
+            Ok(result)
+        })();
+        crate::session::finish_session(app, guard)?;
+        let result = result?;
 
         let rebootstrap = app.setup_rebootstrap.take();
         if let Some(mut request) = rebootstrap {
-            crate::session::finish_session_for_rebootstrap(app, guard)?;
             match result {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return Err(error),
@@ -518,7 +519,6 @@ fn run_tui_session(app: &mut App) -> Result<()> {
             *app = fresh;
             continue;
         }
-        crate::session::finish_session(app, guard)?;
         match result {
             Ok(result) => return result,
             Err(error) => std::panic::resume_unwind(error),

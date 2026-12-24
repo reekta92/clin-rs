@@ -1,6 +1,4 @@
-//! Session lifecycle: signal registration, background worker spawn,
-//! and orderly recovery flush on exit. Separated from the terminal event
-//! loop so GUI hosts can reuse startup/shutdown without a terminal.
+//! TUI lifecycle: signal registration, image workers and shared vault resources.
 
 use crate::app::App;
 use anyhow::Result;
@@ -30,8 +28,7 @@ pub(crate) fn is_drawing(value: serde_json::Value) -> bool {
     serde_json::from_value::<::draw::state::DrawData>(value).is_ok()
 }
 
-/// = launch_tui body minus run_tui_session: first_run check, Storage::init,
-/// App::new_deferred, init/startup warning messages, setup view, open_note_by_title.
+/// Prepare the initial TUI view without entering raw mode.
 pub fn bootstrap_app(open_title: Option<String>, force_setup: bool) -> Result<App> {
     let first_run = crate::config::ClinConfig::config_path()
         .map(|p| !p.exists())

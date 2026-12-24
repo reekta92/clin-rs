@@ -122,23 +122,26 @@ impl NoteEditor {
             .as_ref()
             .map_or_else(String::new, FrontmatterEditor::mutation)
     }
-    pub(crate) fn note_working_source(&self) -> Result<String> {
-        let baseline = self
-            .frontmatter_baseline()
-            .context("missing note baseline")?;
-        let frame = PropertyFrame::parse(baseline.source())?;
-        let body = self.body.snapshot();
-        if let Some(state) = &self.frontmatter {
-            if state.input.is_some() {
-                bail!(
-                    "Finish the property edit with Ctrl+Enter or cancel it with Esc before saving"
-                );
-            }
-            let yaml = state.yaml();
-            parse_mapping(&yaml).context("Invalid frontmatter; repair it before saving")?;
-            return Ok(frame.with_yaml_and_body(&yaml, &body));
+    fn note_edit(&self) -> Result<clin_core::notes::NoteEdit<'_>> {
+        let state = self.frontmatter.as_ref();
+        let property_pending = state.is_some_and(|s| s.input.is_some());
+        if property_pending {
+            bail!("Finish the property edit with Ctrl+Enter or cancel it with Esc before saving");
         }
-        Ok(frame.with_yaml_and_body(frame.yaml(), &body))
+        Ok(clin_core::notes::NoteEdit {
+            baseline: self
+                .frontmatter_baseline()
+                .context("missing note baseline")?,
+            title: crate::events::get_title_text(&self.title_editor),
+            loaded_title: state.map(|s| s.loaded_title.as_str()),
+            yaml: state.map(FrontmatterEditor::yaml),
+            body: self.body.snapshot(),
+            property_pending,
+        })
+    }
+
+    pub(crate) fn note_working_source(&self) -> Result<String> {
+        self.note_edit()?.working_source()
     }
     pub(crate) fn header_pending(&self) -> bool {
         self.frontmatter.as_ref().is_some_and(|state| {
@@ -590,31 +593,8 @@ impl App {
 
 impl App {
     pub(crate) fn prepare_editor_note_source(&self) -> Result<String> {
-        let baseline = self
-            .editor
-            .frontmatter_baseline()
-            .context("missing note baseline")?;
-        let source = self.editor.note_working_source()?;
-        let title = crate::events::get_title_text(&self.editor.title_editor);
-        let old_title = self
-            .editor
-            .frontmatter
-            .as_ref()
-            .map(|state| state.loaded_title.clone())
-            .unwrap_or_else(|| {
-                crate::frontmatter::parse(baseline.source())
-                    .0
-                    .title
-                    .unwrap_or_default()
-            });
-        self.storage.prepare_note_source(
-            baseline.id(),
-            Some(baseline),
-            &source,
-            &title,
-            title.as_ref() != old_title,
-            None,
-            crate::ui::now_unix_secs(),
-        )
+        self.editor
+            .note_edit()?
+            .prepare(&self.storage, crate::ui::now_unix_secs())
     }
 }

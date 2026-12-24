@@ -7,26 +7,6 @@ mod calendar;
 mod canvas;
 mod configuration;
 pub(crate) mod context;
-
-fn match_mode() -> impl clap::builder::TypedValueParser<Value = crate::search::MatchMode> {
-    use crate::search::MatchMode;
-    use clap::builder::{PossibleValuesParser, TypedValueParser};
-    PossibleValuesParser::new(["literal", "fuzzy"]).map(|s| match s.as_str() {
-        "literal" => MatchMode::Literal,
-        _ => MatchMode::Fuzzy,
-    })
-}
-
-fn conflict_policy()
--> impl clap::builder::TypedValueParser<Value = crate::migration::ConflictPolicy> {
-    use crate::migration::ConflictPolicy;
-    use clap::builder::{PossibleValuesParser, TypedValueParser};
-    PossibleValuesParser::new(["error", "skip", "overwrite"]).map(|s| match s.as_str() {
-        "skip" => ConflictPolicy::Skip,
-        "overwrite" => ConflictPolicy::Overwrite,
-        _ => ConflictPolicy::Error,
-    })
-}
 pub(crate) mod execute;
 pub use execute::entrypoint;
 mod discovery;
@@ -51,9 +31,28 @@ pub use canvas::CanvasCmd;
 pub use draw::{DrawCmd, DrawItemsCmd};
 pub use input::ContentInput;
 
+use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+fn match_mode() -> impl clap::builder::TypedValueParser<Value = crate::search::MatchMode> {
+    use crate::search::MatchMode;
+    use clap::builder::{PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new(["literal", "fuzzy"]).map(|s| match s.as_str() {
+        "literal" => MatchMode::Literal,
+        _ => MatchMode::Fuzzy,
+    })
+}
+
+fn conflict_policy()
+-> impl clap::builder::TypedValueParser<Value = crate::migration::ConflictPolicy> {
+    use crate::migration::ConflictPolicy;
+    use clap::builder::{PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new(["error", "skip", "overwrite"]).map(|s| match s.as_str() {
+        "skip" => ConflictPolicy::Skip,
+        "overwrite" => ConflictPolicy::Overwrite,
+        _ => ConflictPolicy::Error,
+    })
+}
 
 #[derive(Parser, Debug)]
 #[command(

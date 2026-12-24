@@ -168,6 +168,7 @@ impl App {
             &mut self.notes,
             &mut self.note_stamps,
             &mut self.catalog_folders,
+            &mut self.initial_load_done,
         );
         match event {
             CatalogEvent::Started { generation, total } => {
@@ -178,7 +179,6 @@ impl App {
             }
             CatalogEvent::Delta {
                 generation,
-
                 processed,
                 total,
                 ..
@@ -197,7 +197,6 @@ impl App {
             } => {
                 if generation == cur_gen {
                     if complete {
-                        self.initial_load_done = true;
                         self.catalog_status = None;
                         if !warnings.is_empty() {
                             self.set_temporary_status(&format!(
@@ -221,7 +220,6 @@ impl App {
                             self.set_default_status();
                         }
                     } else {
-                        self.initial_load_done = false;
                         self.catalog_status =
                             Some("Notes validation incomplete; Refresh to retry".to_string());
                         if let Some(w) = warnings.first() {
@@ -333,39 +331,12 @@ impl App {
     }
 
     pub(crate) fn sort_notes(&mut self) {
-        let pinned = self.pinned_on_top;
-        let ascending = self.list.sort_order == SortOrder::Ascending;
-        if self.list.sort_field == SortField::Title {
-            if ascending {
-                self.notes.sort_by_cached_key(|note| {
-                    (
-                        !pinned || !note.pinned,
-                        note.id.ends_with(".clin"),
-                        note.file_stem().to_lowercase(),
-                    )
-                });
-            } else {
-                self.notes.sort_by_cached_key(|note| {
-                    (
-                        !pinned || !note.pinned,
-                        note.id.ends_with(".clin"),
-                        std::cmp::Reverse(note.file_stem().to_lowercase()),
-                    )
-                });
-            }
-        } else {
-            self.notes.sort_by(|a, b| {
-                let prefix = (!pinned || !a.pinned, a.id.ends_with(".clin"))
-                    .cmp(&(!pinned || !b.pinned, b.id.ends_with(".clin")));
-                prefix.then_with(|| {
-                    if ascending {
-                        a.updated_at.cmp(&b.updated_at)
-                    } else {
-                        b.updated_at.cmp(&a.updated_at)
-                    }
-                })
-            });
-        }
+        catalog::sort_notes(
+            &mut self.notes,
+            self.pinned_on_top,
+            self.list.sort_field,
+            self.list.sort_order,
+        );
     }
 
     pub fn get_current_folder_context(&self) -> String {
