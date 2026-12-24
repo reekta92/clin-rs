@@ -23,13 +23,13 @@ impl App {
         }
     }
     /// Load, patch, and save an editor config field.  Replaces the
-    /// `ClinConfig::load().0 → set → save()` boilerplate used by toggle methods.
+    /// `crate::config::load().0 → set → save()` boilerplate used by toggle methods.
     pub(super) fn persist_config(
         &mut self,
         field_update: impl FnOnce(&mut crate::config::ClinConfig),
     ) -> anyhow::Result<()> {
         let result = (|| {
-            let mut config = crate::config::ClinConfig::load().0?;
+            let mut config = crate::config::load().0?;
             field_update(&mut config);
             config.save()
         })();
@@ -276,7 +276,7 @@ impl App {
     }
 
     pub(crate) fn persist_list_layout(&mut self) {
-        if let Ok(mut config) = crate::config::ClinConfig::load().0 {
+        if let Ok(mut config) = crate::config::load().0 {
             config.list.preview_width_ratio = self.list.preview_width_ratio;
             config.list.calendar_height = self.list.calendar_height;
             config.list.preview_position = self.preview_position;
@@ -290,7 +290,7 @@ impl App {
 
     pub(crate) fn persist_folder_state(&mut self) {
         // Save pinned_folders to config.toml (preference)
-        if let Ok(mut config) = crate::config::ClinConfig::load().0 {
+        if let Ok(mut config) = crate::config::load().0 {
             config.list.pinned_folders = self.list.pinned_folders.iter().cloned().collect();
             if let Err(e) = config.save() {
                 self.set_temporary_status(&format!("Failed to save folder state: {e}"));
@@ -609,7 +609,7 @@ impl App {
         #[cfg(not(test))]
         {
             let config_path = crate::config::ClinConfig::config_path()?;
-            Ok(crate::paths::AppPaths::discover(config_path)?.state_path())
+            Ok(crate::paths::discover(config_path)?.state_path())
         }
     }
 

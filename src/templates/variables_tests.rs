@@ -3,7 +3,7 @@ use crate::app::{App, ViewMode};
 use crate::config::{ConfigTestGuard, FeatureState, NotesLayout};
 use crate::editor_document::EditorDocument;
 use crate::storage::Storage;
-use std::fs;
+use std::{collections::BTreeMap, fs, path::Path};
 
 fn storage(root: &Path) -> Storage {
     Storage {

@@ -559,27 +559,31 @@ const EMACS_OUTLINE: &[(OutlineAction, &[&str])] = &[
     (OutlineAction::Help, &["Ctrl+h"]),
 ];
 
-impl KeybindPreset {
-    /// Returns true if this preset's base bindings include any multi-key sequences.
-    pub fn uses_sequences(&self) -> bool {
-        let kb = self.base_keybinds();
-        Self::has_multi_seq(&kb.list)
-            || Self::has_multi_seq(&kb.edit)
-            || Self::has_multi_seq(&kb.help)
-            || Self::has_multi_seq(&kb.graph)
-            || Self::has_multi_seq(&kb.draw)
-            || Self::has_multi_seq(&kb.canvas)
-            || Self::has_multi_seq(&kb.outline)
-            || Self::has_multi_seq(&kb.setup)
-    }
+pub trait PresetBindings {
+    fn uses_sequences(&self) -> bool;
+    fn base_keybinds(&self) -> Keybinds;
+}
 
-    fn has_multi_seq<A>(map: &std::collections::HashMap<A, Vec<super::KeyCombo>>) -> bool {
-        map.values().flatten().any(|c| c.keys.len() > 1)
+impl PresetBindings for KeybindPreset {
+    /// Returns true if this preset's base bindings include any multi-key sequences.
+    fn uses_sequences(&self) -> bool {
+        fn has_multi_seq<A>(map: &std::collections::HashMap<A, Vec<super::KeyCombo>>) -> bool {
+            map.values().flatten().any(|c| c.keys.len() > 1)
+        }
+        let kb = self.base_keybinds();
+        has_multi_seq(&kb.list)
+            || has_multi_seq(&kb.edit)
+            || has_multi_seq(&kb.help)
+            || has_multi_seq(&kb.graph)
+            || has_multi_seq(&kb.draw)
+            || has_multi_seq(&kb.canvas)
+            || has_multi_seq(&kb.outline)
+            || has_multi_seq(&kb.setup)
     }
 
     /// Return the base bindings for this preset.
     /// The `edit` map is always `Keybinds::default().edit` (presets never affect text editing).
-    pub fn base_keybinds(&self) -> Keybinds {
+    fn base_keybinds(&self) -> Keybinds {
         let default_kb = Keybinds::default();
         match self {
             KeybindPreset::Default => default_kb,

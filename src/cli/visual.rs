@@ -38,11 +38,11 @@ pub(super) fn document_path(storage: &Storage, path: &str, extension: &str) -> R
     Ok(())
 }
 
-pub(super) fn saved(snapshot: &DocumentSnapshot, changed: bool) -> Result<Output> {
+pub(super) fn saved(path: &str, source: &str, changed: bool) -> Result<Output> {
+    let revision = crate::storage::documents::source_revision(source.as_bytes());
     Output::new(
-        json!({"path": snapshot.id(), "revision": snapshot.revision(), "changed": changed,
-            "persisted": true}),
-        format!("{}\t{}\n", snapshot.id(), snapshot.revision()),
+        json!({"path": path, "revision": revision, "changed": changed, "persisted": true}),
+        format!("{path}\t{revision}\n"),
     )
 }
 
@@ -51,8 +51,7 @@ pub(super) fn publish(
     before: &DocumentSnapshot,
     source: &str,
 ) -> Result<Output> {
-    let after = DocumentSnapshot::loaded(before.id().to_owned(), source.to_owned());
-    let output = saved(&after, before.source() != source)?;
+    let output = saved(before.id(), source, before.source() != source)?;
     output.after_publication(writer.save_document(before, source).map(|_| ()))
 }
 

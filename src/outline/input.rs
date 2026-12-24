@@ -1,4 +1,5 @@
 use crate::config::ClinConfig;
+use crate::keybinds::SequenceConfig;
 use crate::keybinds::{Keybinds, OutlineAction};
 use crate::outline::state::OutlineState;
 use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};

@@ -1,7 +1,7 @@
 use super::context::CommandContext;
 use super::output::Output;
 use super::{MaintenanceCmd, StorageCmd};
-use crate::config::{ClinConfig, document, vaults::same_vault};
+use crate::config::vaults::same_vault;
 use crate::operation::{ErrorCode, OperationError};
 use anyhow::Result;
 use serde_json::json;
@@ -14,69 +14,17 @@ pub(super) fn storage(context: &CommandContext, action: StorageCmd) -> Result<Ou
         );
     }
     let next = match action {
-        StorageCmd::Set { path } => {
-            let path = crate::config::expand_path(&path.to_string_lossy());
-            if !path.is_absolute() {
-                return Err(OperationError::new(
-                    ErrorCode::InvalidInput,
-                    "Storage path must expand to an absolute path.",
-                )
-                .into());
-            }
-            match std::fs::metadata(&path) {
-                Ok(metadata) if !metadata.is_dir() => {
-                    return Err(OperationError::new(
-                        ErrorCode::InvalidInput,
-                        "Storage path must name a directory.",
-                    )
-                    .into());
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-            Some(path)
-        }
+        StorageCmd::Set { path } => Some(path),
         StorageCmd::Reset => None,
         StorageCmd::Show => unreachable!("storage show dispatched above"),
     };
-    let locked = document::ConfigFile::lock(&context.config_path, false)?;
-    let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
-    let mut config = ClinConfig::read_existing(
-        &locked.path,
-        context
-            .config
-            .saved_source
-            .as_ref()
-            .is_some_and(|(_, source)| source.is_none()),
-    )?;
-    let previous = config.configured_vault()?;
-    let changed = config.core.storage_path != next;
-    config.core.storage_path = next;
-    let target = config.configured_vault()?;
-    let mut migration = None;
-    if changed {
-        config.save_locked(&locked)?;
-        if !same_vault(&previous, &target) {
-            match crate::local_state::record_storage_migration(
-                &paths.state_path(),
-                &previous,
-                &target,
-            ) {
-                Ok(state) => migration = state.storage_migration,
-                Err(error) => {
-                    let mut failure = OperationError::new(
-                        ErrorCode::PartialCompletion,
-                        "Storage selection was saved, but its migration record failed. Vault data was not moved.",
-                    );
-                    failure.details = json!({"published": true, "config_path": locked.path,
-                        "path": target, "previous_path": previous, "migration_recorded": false});
-                    return Err(anyhow::Error::new(failure).context(error));
-                }
-            }
-        }
-    }
+    let paths = crate::paths::discover(context.config_path.clone())?;
+    let clin_core::context::VaultSelection {
+        previous,
+        target,
+        changed,
+        migration,
+    } = context.set_vault(next, &paths)?;
     Output::new(
         json!({"path": target, "previous_path": previous, "changed": changed,
         "persisted": true, "migration": migration}),
@@ -145,7 +93,7 @@ pub(super) fn run(context: &CommandContext, action: MaintenanceCmd) -> Result<Ou
         } else {
             Vec::new()
         };
-        let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
+        let paths = crate::paths::discover(context.config_path.clone())?;
         let mut warnings = Vec::new();
         let migration = match crate::local_state::LocalState::read_existing(&paths.state_path()) {
             Ok(state) => state.storage_migration,
@@ -203,7 +151,7 @@ fn clear_migration_record(
     source: &std::path::Path,
     destination: &std::path::Path,
 ) -> Result<bool> {
-    let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
+    let paths = crate::paths::discover(context.config_path.clone())?;
     let path = paths.state_path();
     let matches = |state: &crate::local_state::LocalState| {
         state.storage_migration.as_ref().is_some_and(|record| {

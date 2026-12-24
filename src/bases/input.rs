@@ -1,4 +1,5 @@
 use super::state::BasesState;
+use crate::keybinds::SequenceConfig;
 use crate::{
     app::App,
     keybinds::{BasesAction, MatchOutcome},

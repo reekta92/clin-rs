@@ -5,120 +5,19 @@ use crate::frontmatter::properties::{PropertyDocument, PropertyFrame};
 use crate::operation::{ErrorCode, OperationError};
 use crate::storage::documents::DocumentSnapshot;
 use crate::storage::{Note, Storage};
-use anyhow::{Context, Result};
-use serde::Serialize;
+use anyhow::Result;
+use clin_core::notes::validate_source;
+pub(super) use clin_core::notes::{info, is_note, note_path};
 use serde_yaml_ng::Value;
 use std::fmt::Write;
 use std::path::Path;
-
-#[derive(Serialize)]
-pub(super) struct NoteInfo {
-    pub path: String,
-    pub title: String,
-    pub revision: String,
-    pub tags: Vec<String>,
-    pub pinned: bool,
-}
 
 fn invalid(error: impl std::fmt::Display) -> anyhow::Error {
     OperationError::new(ErrorCode::InvalidInput, error.to_string()).into()
 }
 
-pub(super) fn note_path(storage: &Storage, path: &str) -> Result<()> {
-    storage.document_path(path)?;
-    if !Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "md" | "txt"))
-    {
-        return Err(OperationError::new(
-            ErrorCode::Unsupported,
-            "Note commands require a .md or .txt path.",
-        )
-        .into());
-    }
-    Ok(())
-}
-
-pub(super) fn info(snapshot: &DocumentSnapshot) -> Result<NoteInfo> {
-    let document = PropertyDocument::parse(snapshot.source()).map_err(invalid)?;
-    if let Some(tags) = document.properties.get("tags") {
-        crate::storage::metadata::PropertyTypes::default()
-            .validate("tags", tags)
-            .map_err(invalid)?;
-    }
-    let (frontmatter, _) = crate::frontmatter::parse(snapshot.source());
-    Ok(NoteInfo {
-        path: snapshot.id().to_owned(),
-        title: frontmatter.title.unwrap_or_else(|| {
-            Path::new(snapshot.id())
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("Untitled note")
-                .to_owned()
-        }),
-        revision: snapshot.revision(),
-        tags: crate::storage::metadata::property_tags(document.properties.get("tags")),
-        pinned: frontmatter.pinned,
-    })
-}
-
-fn validate_source(storage: &Storage, source: &str) -> Result<()> {
-    let parsed = PropertyDocument::parse(source).map_err(invalid)?;
-    let types = storage.load_property_types()?;
-    for (key, value) in parsed.properties {
-        if let Some(key) = key.as_str() {
-            types.validate(key, &value).map_err(invalid)?;
-        }
-    }
-    Ok(())
-}
-
 fn resolve(storage: &Storage, target: NoteTarget) -> Result<String> {
-    if let Some(path) = target.path {
-        note_path(storage, &path)?;
-        return Ok(path);
-    }
-    let title = target.title.context("a path or --title is required")?;
-    let scan = storage.scan_vault(false, false)?;
-    if !scan.complete {
-        return Err(OperationError::new(
-            ErrorCode::PartialCompletion,
-            "Cannot resolve a title from an incomplete vault scan; use its explicit path.",
-        )
-        .into());
-    }
-    let mut candidates = Vec::new();
-    for entry in scan.files {
-        if !is_note(&entry.id) {
-            continue;
-        }
-        let snapshot = storage.load_document(&entry.id)?;
-        if info(&snapshot)?.title.to_lowercase() == title.trim().to_lowercase() {
-            candidates.push(entry.id);
-        }
-    }
-    match candidates.as_slice() {
-        [path] => Ok(path.clone()),
-        [] => Err(
-            OperationError::new(ErrorCode::NotFound, "No note matches the supplied title.").into(),
-        ),
-        _ => {
-            let mut error = OperationError::new(
-                ErrorCode::AmbiguousTarget,
-                "Multiple notes match the title; use an explicit path.",
-            );
-            error.details = serde_json::json!({"paths": candidates});
-            Err(error.into())
-        }
-    }
-}
-
-pub(super) fn is_note(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "md" | "txt"))
+    clin_core::notes::resolve(storage, target.path, target.title)
 }
 
 fn list(storage: &Storage, page: Pagination) -> Result<Output> {

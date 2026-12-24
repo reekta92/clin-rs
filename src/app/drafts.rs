@@ -30,15 +30,8 @@ impl App {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("missing frontmatter state"))?;
         if let Ok(source) = self.prepare_editor_note_source() {
-            let note = crate::storage::Note {
-                baseline: Some(baseline.clone()),
-                title: crate::events::get_title_text(&self.editor.title_editor).into_owned(),
-                content: String::new(),
-                tags: Vec::new(),
-                updated_at: crate::ui::now_unix_secs(),
-            };
-            let target = self.storage.note_target_id(baseline.id(), &note)?;
-            self.queue_draft(baseline.for_destination(target), source);
+            let title = crate::events::get_title_text(&self.editor.title_editor);
+            self.queue_draft(self.storage.draft_destination(&baseline, &title)?, source);
             return Ok(());
         }
         let editor = crate::storage::document_recovery::EditorRecovery {
@@ -127,10 +120,7 @@ impl App {
     }
 
     pub(crate) fn clear_saved_draft(&self, snapshot: &DocumentSnapshot) -> anyhow::Result<()> {
-        if let Some(worker) = &self.drafts {
-            worker.forget(snapshot.recovery_id())?;
-        }
-        self.storage.clear_document_draft(snapshot)
+        self.storage.finish_draft(self.drafts.as_ref(), snapshot)
     }
 
     pub(crate) fn poll_draft_errors(&mut self) -> bool {

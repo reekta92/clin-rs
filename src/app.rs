@@ -1,3 +1,4 @@
+use crate::keybinds::StorageKeybinds;
 pub mod messages;
 
 mod calendar;
@@ -13,7 +14,7 @@ mod notes;
 mod popups;
 pub(crate) mod preview_load;
 mod search;
-pub(crate) mod search_worker;
+pub(crate) use clin_core::search_worker;
 mod settings_ops;
 mod tags;
 mod trash;
@@ -199,10 +200,7 @@ pub enum LayoutDrag {
     PreviewSwap,
     CalendarSwap,
 }
-pub struct WatchedFsEvent {
-    pub observed_at: Instant,
-    pub event: notify::Event,
-}
+pub use clin_core::watcher::WatchedFsEvent;
 
 pub struct App {
     pub popups: crate::popups::PopupManager,
@@ -380,21 +378,10 @@ impl App {
         self.editor.last_preview_pane_height
     }
 
-    fn build_notes_worker_pool() -> anyhow::Result<Arc<rayon::ThreadPool>> {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().saturating_sub(1).clamp(1, 4))
-            .unwrap_or(1);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("notes-worker-{i}"))
-            .build()?;
-        Ok(Arc::new(pool))
-    }
-
     pub fn new(mut storage: Storage) -> Result<Self> {
-        let bootstrap_config = crate::config::ClinConfig::load().0.unwrap_or_default();
+        let bootstrap_config = crate::config::load().0.unwrap_or_default();
         storage.frontmatter_policy = bootstrap_config.notes.frontmatter.clone();
-        let notes_worker_pool = Self::build_notes_worker_pool()?;
+        let notes_worker_pool = catalog::build_notes_worker_pool()?;
         let config_errors = bootstrap_config.validate();
         let (keybinds, keybind_warnings) =
             storage.load_keybinds_with_preset(bootstrap_config.core.keybind_preset);
@@ -460,9 +447,8 @@ impl App {
 
         let vault_id = crate::local_state::vault_identity_path(&storage.data_dir)?;
         let digest = crate::paths::vault_cache_digest(&vault_id);
-        let app_paths = crate::paths::AppPaths::discover(
-            crate::config::ClinConfig::config_path().unwrap_or_default(),
-        )?;
+        let app_paths =
+            crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())?;
         let scoped_cache_path = app_paths.scoped_summary_cache_path(digest);
 
         let notes = load.summaries;
@@ -625,9 +611,9 @@ impl App {
 
         if let Ok(vault_id) = crate::local_state::vault_identity_path(&app.storage.data_dir) {
             let vault_key = vault_id.to_string_lossy().into_owned();
-            if let Ok(paths) = crate::paths::AppPaths::discover(
-                crate::config::ClinConfig::config_path().unwrap_or_default(),
-            ) {
+            if let Ok(paths) =
+                crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())
+            {
                 if let Ok(state) = crate::local_state::LocalState::load(&paths.state_path()) {
                     app.command_usage = state.command_usage;
                     app.command_usage_path = Some(paths.state_path());
@@ -668,10 +654,10 @@ impl App {
     }
 
     pub fn new_deferred(mut storage: Storage) -> Result<Self> {
-        let bootstrap_config = crate::config::ClinConfig::load().0.unwrap_or_default();
+        let bootstrap_config = crate::config::load().0.unwrap_or_default();
         storage.frontmatter_policy = bootstrap_config.notes.frontmatter.clone();
         let config_errors = bootstrap_config.validate();
-        let notes_worker_pool = Self::build_notes_worker_pool().unwrap_or_else(|_| {
+        let notes_worker_pool = catalog::build_notes_worker_pool().unwrap_or_else(|_| {
             Arc::new(
                 rayon::ThreadPoolBuilder::new()
                     .num_threads(1)
@@ -739,9 +725,8 @@ impl App {
         let vault_id = crate::local_state::vault_identity_path(&storage.data_dir)
             .unwrap_or_else(|_| storage.data_dir.join("vault_id"));
         let digest = crate::paths::vault_cache_digest(&vault_id);
-        let app_paths = crate::paths::AppPaths::discover(
-            crate::config::ClinConfig::config_path().unwrap_or_default(),
-        );
+        let app_paths =
+            crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default());
         let scoped_cache_path = app_paths
             .as_ref()
             .map(|p| p.scoped_summary_cache_path(digest))
@@ -915,9 +900,9 @@ impl App {
 
         if let Ok(vault_id) = crate::local_state::vault_identity_path(&app.storage.data_dir) {
             let vault_key = vault_id.to_string_lossy().into_owned();
-            if let Ok(paths) = crate::paths::AppPaths::discover(
-                crate::config::ClinConfig::config_path().unwrap_or_default(),
-            ) {
+            if let Ok(paths) =
+                crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())
+            {
                 if let Ok(state) = crate::local_state::LocalState::load(&paths.state_path()) {
                     app.command_usage = state.command_usage;
                     app.command_usage_path = Some(paths.state_path());
@@ -966,7 +951,7 @@ impl App {
             self.config.features.canvas_view.is_enabled(),
             self.config.features.draw_view.is_enabled(),
         );
-        let (config_res, load_warnings) = crate::config::ClinConfig::load();
+        let (config_res, load_warnings) = crate::config::load();
         self.config = match config_res {
             Ok(c) => c,
             Err(e) => {
@@ -1657,11 +1642,13 @@ impl App {
             updated_at: now_unix_secs(),
             tags: crate::frontmatter::parse(baseline.source()).0.tags,
         };
-        let prepared = self.storage.note_target_id(&id, &note).and_then(|target| {
-            self.storage
-                .note_source(&target, &note)
-                .map(|source| (baseline.for_destination(target), source))
-        });
+        let prepared = self
+            .storage
+            .draft_destination(&baseline, &note.title)
+            .and_then(|draft| {
+                let source = self.storage.note_source(draft.id(), &note)?;
+                Ok((draft, source))
+            });
         match prepared {
             Ok((baseline, source)) => self.queue_draft(baseline, source),
             Err(error) => {
@@ -1799,33 +1786,19 @@ impl App {
             return Err("Legacy encrypted notes are read-only; use the previous release".into());
         }
 
-        let (updated_at, tags) = self
-            .storage
-            .load_note(&id)
-            .map(|n| (n.updated_at, n.tags))
-            .unwrap_or_else(|_| (now_unix_secs(), Vec::new()));
-
-        let note = Note {
-            baseline: self.editor.note_baseline.clone(),
-            title,
-            content,
-            updated_at,
-            tags,
-        };
         let prepared = (|| -> anyhow::Result<_> {
-            let target = self.storage.note_target_id(&id, &note)?;
             let source = self.prepare_editor_note_source()?;
             let baseline = self
                 .editor
                 .note_baseline
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("missing note baseline"))?;
-            let saved = if baseline.exists() {
-                self.storage.save_document(baseline, &source)?
-            } else {
-                self.storage.create_document(&target, &source)?
-            };
-            Ok((baseline.clone(), saved.retain_recovery_id(baseline)))
+            anyhow::ensure!(
+                id == baseline.id(),
+                "note identity changed; reload before saving"
+            );
+            let saved = self.storage.save_prepared_note(baseline, &title, &source)?;
+            Ok((baseline.clone(), saved))
         })();
         match prepared {
             Ok((baseline, snapshot)) => {
@@ -1837,7 +1810,7 @@ impl App {
                     .map_err(|error| format!("Saved; editor synchronization failed: {error:#}"))?;
                 self.editor.note_baseline = Some(snapshot.clone());
 
-                self.editor.initial_word_count = crate::goals::count_words(&note.content);
+                self.editor.initial_word_count = crate::goals::count_words(&content);
                 self.request_notes_reconcile();
                 self.clear_saved_draft(&snapshot)
                     .map_err(|error| format!("Note saved; draft cleanup failed: {error:#}"))?;
@@ -1909,7 +1882,7 @@ impl App {
     }
 
     pub fn reload_theme(&mut self) {
-        let (config_res, load_warnings) = crate::config::ClinConfig::load();
+        let (config_res, load_warnings) = crate::config::load();
         let config = config_res.unwrap_or_default();
         for w in load_warnings {
             self.messages
@@ -2799,7 +2772,7 @@ word_goal = 1200
             .to_string_lossy()
             .into_owned();
         // Use AppPaths to find where state.json would be for this config
-        let state_path = crate::paths::AppPaths::discover(
+        let state_path = crate::paths::discover(
             crate::config::ClinConfig::config_path().expect("value is present"),
         )
         .expect("value is present")

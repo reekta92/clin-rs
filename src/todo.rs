@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 
 use crate::app_theme::AppThemeColors;
 
-pub(crate) mod document;
+pub(crate) use clin_core::todo::document;
 
 #[derive(Default)]
 pub struct TodoState {

@@ -1,10 +1,10 @@
 mod builtin;
 mod cache;
-pub(crate) mod rename_links;
+
 mod source_highlight;
-pub(crate) mod structure;
+pub(crate) use clin_core::markdown::structure;
 mod style;
-pub(crate) mod todotxt;
+pub(crate) use clin_core::markdown::todotxt;
 mod widget;
 mod worker;
 

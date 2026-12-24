@@ -185,7 +185,7 @@ fn edit(
     crate::pinstar_adapter::validate_canvas_references(storage, path, &data)?;
     cancelled(flag)?;
     if data == original {
-        return saved(&before, false);
+        return saved(before.id(), before.source(), false);
     }
     let source = pinstar::formats::save_to_format(
         &data,
@@ -309,8 +309,7 @@ pub(super) fn run(context: &CommandContext, action: CanvasCmd) -> Result<Output>
             parse(&storage, &path, &source)?;
             let writer = storage.saved_data_writer()?;
             cancelled(&flag)?;
-            let after = DocumentSnapshot::loaded(path.clone(), source.clone());
-            saved(&after, true)?
+            saved(&path, &source, true)?
                 .after_publication(writer.create_document(&path, &source).map(|_| ()))
         }
         CanvasCmd::Get { path, raw } => {

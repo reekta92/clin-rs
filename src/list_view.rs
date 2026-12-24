@@ -19,19 +19,7 @@ pub(crate) struct FolderGraphNode {
     pub links: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SortField {
-    Title,
-    Modified,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SortOrder {
-    Ascending,
-    Descending,
-}
+pub use crate::config::{SortField, SortOrder};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SmartFolderKind {

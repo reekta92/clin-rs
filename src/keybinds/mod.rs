@@ -5,6 +5,19 @@ use std::collections::HashMap;
 mod api;
 mod combo;
 mod defaults;
+mod storage;
+pub use defaults::PresetBindings;
+pub use storage::StorageKeybinds;
+
+pub trait SequenceConfig {
+    fn sequences_enabled(&self) -> bool;
+}
+
+impl SequenceConfig for crate::config::ClinConfig {
+    fn sequences_enabled(&self) -> bool {
+        self.core.enable_key_sequences || self.core.keybind_preset.uses_sequences()
+    }
+}
 pub mod help_meta;
 mod matcher;
 mod types;

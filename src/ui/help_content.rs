@@ -1,5 +1,6 @@
 use crate::app::HelpTab;
 use crate::config::{ClinConfig, KeybindPreset};
+use crate::keybinds::SequenceConfig;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TipRequirement {

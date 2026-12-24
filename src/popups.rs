@@ -222,19 +222,7 @@ pub enum SearchFocus {
     Results,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SearchLineHit {
-    pub line_number: usize,
-    pub snippet: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SearchNoteHit {
-    pub note_id: std::sync::Arc<str>,
-    pub match_count: usize,
-    pub lines: Vec<SearchLineHit>,
-    pub truncated: bool,
-}
+pub use clin_core::search_worker::{SearchLineHit, SearchNoteHit};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubnoteHit {

@@ -21,38 +21,21 @@ pub(super) fn link(
     linked: bool,
     cancelled: &AtomicBool,
 ) -> Result<Output> {
-    crate::cli::notes::note_path(storage, &target.note)?;
-    let writer = storage.saved_data_writer()?;
-    let _calendar = storage.calendar_guard()?;
-    store.check_current(storage)?;
-    if linked {
-        ensure!(
-            !store.data.resource(&target.id)?.deleted,
-            OperationError::new(ErrorCode::InvalidInput, "Event is pending deletion")
-        );
-    }
-    let baseline = storage.load_document(&target.note)?;
-    if let Some(expected) = target.if_match {
-        baseline.check_revision(&expected)?;
-    }
-    let ids = crate::calendar::store::note_link_ids(baseline.source())
-        .map_err(|error| failure(error, cancelled))?;
-    let changes = crate::calendar::store::note_link_changes(ids, &target.id, linked);
-    ensure!(
-        !cancelled.load(Ordering::Relaxed),
-        OperationError::new(
-            ErrorCode::Interrupted,
-            "Calendar note-link edit cancelled before publication"
-        )
-    );
-    let source = storage.properties_source(&baseline, &changes)?;
+    let result = store.link_note(
+        storage,
+        &target.note,
+        &target.id,
+        target.if_match.as_deref(),
+        linked,
+        cancelled,
+    )?;
     let output = Output::new(
         json!({"id": target.id, "path": target.note, "linked": linked,
-        "revision": crate::storage::documents::source_revision(source.as_bytes()),
-        "calendar_revision": store.source_revision(), "changed": source != baseline.source(), "persisted": true}),
+        "revision": result.value,
+        "calendar_revision": store.source_revision(), "changed": result.changed, "persisted": true}),
         format!("{}\t{}\n", target.note, target.id),
     )?;
-    output.after_publication(writer.save_document(&baseline, &source).map(|_| ()))
+    output.after_publication(result.publication)
 }
 
 pub(super) fn export(
@@ -91,23 +74,11 @@ pub(super) fn mutate(
     cancelled: &AtomicBool,
     edit: impl FnOnce(&mut Data) -> Result<Value>,
 ) -> Result<Output> {
-    let _writer = storage.saved_data_writer()?;
-    let _calendar = storage.calendar_guard()?;
-    store.check_current(storage)?;
-    if let Some(expected) = expected {
-        store.check_revision(expected)?;
-    }
-    let mut data = (*store.data).clone();
-    let mut result = edit(&mut data).map_err(|error| failure(error, cancelled))?;
-    let changed = data != *store.data;
-    ensure!(
-        !cancelled.load(Ordering::Relaxed),
-        OperationError::new(
-            ErrorCode::Interrupted,
-            "Calendar operation cancelled before publication"
-        )
-    );
-    let publication = store.save_locked(storage, data);
+    let crate::calendar::store::Publication {
+        value: mut result,
+        changed,
+        publication,
+    } = store.mutate(storage, expected, cancelled, edit)?;
     result["revision"] = json!(store.source_revision());
     result["changed"] = json!(changed);
     result["persisted"] = json!(true);

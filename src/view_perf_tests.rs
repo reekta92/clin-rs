@@ -321,7 +321,11 @@ fn static_views_do_not_redraw_while_idle() {
             ),
         );
         // Timed input returns an error, so finish the normal catalog cleanup explicitly.
-        crate::perform_orderly_catalog_shutdown(&mut app);
+        clin_core::catalog::shutdown(
+            &app.catalog_generation,
+            &app.catalog_event_rx,
+            &app.catalog_cmd_tx,
+        );
         let error = result.expect_err("idle input must end the observation window");
         let error = error.downcast::<std::io::Error>().unwrap();
         assert_eq!(

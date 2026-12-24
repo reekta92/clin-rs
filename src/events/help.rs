@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::keybinds::HelpAction;
+use crate::keybinds::SequenceConfig;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 

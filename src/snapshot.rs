@@ -501,7 +501,9 @@ fn canvas_bounds(data: &CanvasData) -> (f64, f64, f64, f64) {
 
 fn canvas_color_to_style(color: Option<&str>, theme: &AppThemeColors) -> Color {
     match color {
-        Some(s) if s.starts_with('#') => crate::config::parse_hex_color(s).unwrap_or(theme.accent),
+        Some(s) if s.starts_with('#') => {
+            crate::app_theme::parse_hex_color(s).unwrap_or(theme.accent)
+        }
         Some("1") | Some("red") => Color::Rgb(255, 82, 82),
         Some("2") | Some("orange") => Color::Rgb(255, 152, 0),
         Some("3") | Some("yellow") => Color::Rgb(255, 235, 59),

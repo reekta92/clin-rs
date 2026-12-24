@@ -1,3 +1,4 @@
+use crate::keybinds::PresetBindings;
 use crate::{
     actions::{ActionContext, execute_action, execute_action_in_context, get_all_action_infos},
     app::{App, EditFocus, ViewMode},
@@ -1521,24 +1522,10 @@ fn palette_features_groups_toggles_and_preserves_search_and_selection() {
     assert_eq!(palette.state.selected(), Some(0));
     assert_eq!(palette.items[0].name, "Toggle Tags [Off]");
     assert!(!f.app.config.features.tags.is_enabled());
-    assert!(
-        !crate::config::ClinConfig::load()
-            .0
-            .unwrap()
-            .features
-            .tags
-            .is_enabled()
-    );
+    assert!(!crate::config::load().0.unwrap().features.tags.is_enabled());
     drive(&mut f.app, key(KeyCode::Enter));
     assert!(f.app.config.features.tags.is_enabled());
-    assert!(
-        crate::config::ClinConfig::load()
-            .0
-            .unwrap()
-            .features
-            .tags
-            .is_enabled()
-    );
+    assert!(crate::config::load().0.unwrap().features.tags.is_enabled());
     assert_eq!(f.app.command_usage["settings.toggle_tags"].count, 2);
     drive(&mut f.app, key(KeyCode::Esc));
     let palette = f.app.command_palette.as_ref().unwrap();
@@ -2241,7 +2228,7 @@ fn palette_setup_theme_and_preset_remain_pending_until_finish_or_cancel() {
         assert_eq!(fs::read(&path).unwrap(), original);
         if finish {
             activate(&mut f.app, "setup.finish");
-            let config = crate::config::ClinConfig::load().0.unwrap();
+            let config = crate::config::load().0.unwrap();
             assert_eq!(config.ui.theme, themes[theme]);
             assert_eq!(config.core.keybind_preset, KeybindPreset::Vim);
         } else {
@@ -2750,10 +2737,7 @@ fn palette_workflow_theme_goal_back_and_legacy_launches() {
     drive(&mut f.app, key(KeyCode::Enter));
     assert!(f.app.command_palette.is_none());
     assert_eq!(f.app.config.goals.word_goal, 321);
-    assert_eq!(
-        crate::config::ClinConfig::load().0.unwrap().goals.word_goal,
-        321
-    );
+    assert_eq!(crate::config::load().0.unwrap().goals.word_goal, 321);
 }
 
 fn select_step(app: &mut App, id: &str) {
@@ -2871,11 +2855,7 @@ fn notes_layout_picker_searches_selects_and_persists_like_theme_selection() {
         crate::config::NotesLayout::Multi
     );
     assert_eq!(
-        crate::config::ClinConfig::load()
-            .0
-            .unwrap()
-            .list
-            .default_view,
+        crate::config::load().0.unwrap().list.default_view,
         crate::config::NotesLayout::Multi
     );
     replace_step_input(&mut f.app, "list");
@@ -3103,7 +3083,7 @@ fn palette_workflow_mouse_apply_resize_and_failed_theme_exit() {
     drive(&mut f.app, key(KeyCode::Esc));
     assert!(f.app.command_palette.as_ref().unwrap().workflow.is_none());
     assert_eq!(
-        crate::config::ClinConfig::load().0.unwrap().ui.background,
+        crate::config::load().0.unwrap().ui.background,
         f.app.config.ui.background
     );
 }
@@ -4400,7 +4380,7 @@ fn popup_followup_vault_switch_keeps_the_implicit_starting_vault() {
     let switcher = fixture.app.vault_switcher.as_ref().unwrap();
     assert_eq!(switcher.vaults[0].path, added);
     assert!(switcher.vaults.iter().any(|row| row.path == original));
-    let config = crate::config::ClinConfig::load().0.unwrap();
+    let config = crate::config::load().0.unwrap();
     assert!(config.core.vaults.contains(&original));
     fixture.app.switch_vault(original.clone());
     let request = fixture

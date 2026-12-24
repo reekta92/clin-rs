@@ -10,7 +10,7 @@ pub(crate) fn run(context: &CommandContext, command: &Command) -> Result<Option<
     let output = match command {
         Command::Cache { action } => {
             let storage = context.storage()?;
-            let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
+            let paths = crate::paths::discover(context.config_path.clone())?;
             let digest = crate::paths::vault_cache_digest(&storage.data_dir);
             let path = paths.scoped_summary_cache_path(digest);
             match action {

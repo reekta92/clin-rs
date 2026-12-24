@@ -5,7 +5,7 @@ use super::{build_tab_spans, draw_dim_vline};
 use crate::app::{App, HelpTab, ViewMode};
 use crate::app_theme::AppThemeColors;
 use crate::keybinds::help_meta::{self, HelpMeta};
-use crate::keybinds::{Keybinds, ListAction};
+use crate::keybinds::{Keybinds, ListAction, StorageKeybinds};
 use crate::storage::Storage;
 use strum::IntoEnumIterator;
 

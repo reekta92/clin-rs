@@ -428,17 +428,9 @@ fn editor_sidebar_focus_fills_title_without_adding_another_divider() {
 #[test]
 fn new_configuration_values_roundtrip_through_setup_and_toml() {
     for layout in [NotesLayout::List, NotesLayout::Multi] {
-        let config = ClinConfig {
-            list: crate::config::ListConfig {
-                default_view: layout.clone(),
-                ..Default::default()
-            },
-            ui: crate::config::UiConfig {
-                icon_mode: IconMode::Emoji,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let mut config = ClinConfig::default();
+        config.list.default_view = layout.clone();
+        config.ui.icon_mode = IconMode::Emoji;
         let restored: ClinConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored.list.default_view, layout);
         assert_eq!(restored.ui.icon_mode, IconMode::Emoji);
@@ -897,7 +889,7 @@ fn section_tabs_toggle_and_persist_for_every_layout() {
         app.config.list.section_tabs = true;
         crate::actions::execute_action("settings.notes_section_tabs", &mut app, None).unwrap();
         assert!(!app.config.list.section_tabs);
-        assert!(!ClinConfig::load().0.unwrap().list.section_tabs);
+        assert!(!crate::config::load().0.unwrap().list.section_tabs);
         assert_eq!(app.list.grid_folder, crate::app::VIRTUAL_ROOT_PATH);
         for path in [
             "",
@@ -937,7 +929,7 @@ fn section_tabs_toggle_and_persist_for_every_layout() {
         }
         crate::actions::execute_action("settings.notes_section_tabs", &mut app, None).unwrap();
         assert!(app.config.list.section_tabs);
-        assert!(ClinConfig::load().0.unwrap().list.section_tabs);
+        assert!(crate::config::load().0.unwrap().list.section_tabs);
         assert_eq!(app.list.grid_folder, "");
         assert!(!app.list.visual_list.iter().any(|item| matches!(item, VisualItem::Folder { path, .. } if path.is_empty() || App::is_virtual_path(path))));
         app.status = "".into();

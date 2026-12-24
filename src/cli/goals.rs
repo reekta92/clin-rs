@@ -1,7 +1,6 @@
 use super::GoalsCmd;
 use super::context::CommandContext;
 use super::output::Output;
-use crate::config::{ClinConfig, document};
 use crate::goals::DailyProgress;
 use crate::local_state::LocalState;
 use crate::operation::{ErrorCode, OperationError};
@@ -20,7 +19,7 @@ pub(super) fn record_saved(
     if !context.config.features.goals.is_enabled() {
         return Ok(output);
     }
-    let result = crate::paths::AppPaths::discover(context.config_path.clone()).and_then(|paths| {
+    let result = crate::paths::discover(context.config_path.clone()).and_then(|paths| {
         crate::goals::record_saved_note(&paths.state_path(), &storage.data_dir, path, before, after)
     });
     match result {
@@ -46,7 +45,7 @@ pub(super) fn record_saved(
 }
 
 pub(super) fn run(context: &CommandContext, action: GoalsCmd) -> Result<Output> {
-    let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
+    let paths = crate::paths::discover(context.config_path.clone())?;
     let path = paths.state_path();
     let today = jiff::Zoned::now().date().to_string();
     if matches!(action, GoalsCmd::Get) {
@@ -69,32 +68,9 @@ pub(super) fn run(context: &CommandContext, action: GoalsCmd) -> Result<Output> 
     );
     match action {
         GoalsCmd::Set { words, notes } => {
-            let locked = document::ConfigFile::lock(&context.config_path, false)?;
-            let mut config = ClinConfig::read_existing(
-                &locked.path,
-                context
-                    .config
-                    .saved_source
-                    .as_ref()
-                    .is_some_and(|(_, source)| source.is_none()),
-            )?;
-            ensure!(
-                config.features.goals.is_enabled(),
-                OperationError::new(ErrorCode::FeatureDisabled, "Goals are disabled.")
-            );
-            let before = config.goals.clone();
-            if let Some(words) = words {
-                config.goals.word_goal = words;
-            }
-            if let Some(notes) = notes {
-                config.goals.note_goal = notes;
-            }
-            let changed = config.goals != before;
-            if changed {
-                config.save_locked(&locked)?;
-            }
+            let (path, targets, changed) = context.set_goals(words, notes)?;
             Output::new(
-                json!({"path": locked.path, "targets": config.goals, "changed": changed, "persisted": true}),
+                json!({"path": path, "targets": targets, "changed": changed, "persisted": true}),
                 "Goals targets saved.\n",
             )
         }

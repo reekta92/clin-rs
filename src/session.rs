@@ -4,11 +4,30 @@
 
 use crate::app::App;
 use anyhow::Result;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 pub struct SessionGuard {
     pub watcher: Option<notify::RecommendedWatcher>,
+}
+
+pub(crate) fn init_storage() -> (Result<crate::storage::Storage>, Vec<String>) {
+    let (config_res, mut warnings) = crate::config::load();
+    let config = match config_res {
+        Ok(config) => config,
+        Err(error) => {
+            warnings.push(format!(
+                "Config error: {error}. Falling back to default configuration."
+            ));
+            crate::config::ClinConfig::default()
+        }
+    };
+    let (result, init_warnings) = crate::storage::Storage::init_with_config(&config, is_drawing);
+    warnings.extend(init_warnings);
+    (result, warnings)
+}
+
+pub(crate) fn is_drawing(value: serde_json::Value) -> bool {
+    serde_json::from_value::<::draw::state::DrawData>(value).is_ok()
 }
 
 /// = launch_tui body minus run_tui_session: first_run check, Storage::init,
@@ -17,7 +36,7 @@ pub fn bootstrap_app(open_title: Option<String>, force_setup: bool) -> Result<Ap
     let first_run = crate::config::ClinConfig::config_path()
         .map(|p| !p.exists())
         .unwrap_or(false);
-    let (storage_res, init_warnings) = crate::storage::Storage::init();
+    let (storage_res, init_warnings) = crate::session::init_storage();
     let (storage, startup_err) = match storage_res {
         Ok(s) => (s, None),
         Err(e) => (crate::storage::Storage::new_fallback(), Some(e.to_string())),
@@ -99,88 +118,38 @@ fn register_signals() {
 }
 
 fn start_watcher(app: &mut App) -> SessionGuard {
-    // Initialize the optional file system watcher.
     let watcher = if app.config.core.auto_refresh {
-        use notify::{EventKind, RecursiveMode, Watcher};
-        let (tx, rx) = std::sync::mpsc::sync_channel::<crate::app::WatchedFsEvent>(1024);
-        let overflow = Arc::new(AtomicBool::new(false));
-        app.fs_event_rx = Some(rx);
-        app.fs_overflow = overflow.clone();
-
-        let notes_path = app.storage.notes_dir.clone();
-        let ignored_root = notes_path.clone();
-        let overflow_cb = overflow.clone();
-        let mut watcher =
-            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                let observed_at = std::time::Instant::now();
-                let event = match res {
-                    Ok(e) => e,
-                    Err(_) => {
-                        overflow_cb.store(true, Ordering::SeqCst);
-                        return;
-                    }
-                };
-                if event.need_rescan() {
-                    overflow_cb.store(true, Ordering::SeqCst);
-                    return;
-                }
-                if matches!(event.kind, EventKind::Access(_)) {
-                    return;
-                }
-                if !event.paths.is_empty() {
-                    let all_ignored = event.paths.iter().all(|p| {
-                        let path_str = p.to_string_lossy();
-                        p.strip_prefix(&ignored_root).is_ok_and(|relative| {
-                            relative.components().next().is_some_and(|component| {
-                                matches!(component.as_os_str().to_str(), Some(".clin" | ".git"))
-                            })
-                        }) || path_str.contains("/.git/")
-                            || path_str.contains("\\.git\\")
-                            || path_str.ends_with(".tmp")
-                            || path_str.ends_with(".lock")
-                            || path_str.ends_with('~')
-                    });
-                    if all_ignored {
-                        return;
-                    }
-                }
-
-                if tx
-                    .try_send(crate::app::WatchedFsEvent { observed_at, event })
-                    .is_err()
-                {
-                    overflow_cb.store(true, Ordering::SeqCst);
-                }
-            }) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    app.messages.push(
-                        format!("File watcher failed to start; auto-refresh disabled: {e}"),
-                        crate::app::messages::MessageSeverity::Warning,
-                    );
-                    None
-                }
-            };
-
-        if let Some(w) = &mut watcher
-            && let Err(e) = w.watch(&notes_path, RecursiveMode::Recursive)
-        {
-            app.messages.push(
-                format!("File watcher cannot watch vault; auto-refresh disabled: {e}"),
-                crate::app::messages::MessageSeverity::Warning,
-            );
+        match clin_core::watcher::watch(&app.storage.notes_dir) {
+            Ok(watch) => {
+                app.fs_event_rx = Some(watch.events);
+                app.fs_overflow = watch.overflow;
+                Some(watch.watcher)
+            }
+            Err(error) => {
+                app.messages.push(
+                    format!("Auto-refresh disabled: {error:#}"),
+                    crate::app::messages::MessageSeverity::Warning,
+                );
+                None
+            }
         }
-        watcher
     } else {
         None
     };
-
     SessionGuard { watcher }
 }
 
 /// Stop session resources; editor persistence is flushed before returning.
-pub fn finish_session(app: &mut App, _guard: SessionGuard) -> Result<()> {
-    app.flush_drafts()?;
+pub fn finish_session(app: &mut App, guard: SessionGuard) -> Result<()> {
+    drop(guard);
+    app.search_query_generation.fetch_add(1, Ordering::SeqCst);
+    let flushed = app.flush_drafts();
+    clin_core::catalog::shutdown(
+        &app.catalog_generation,
+        &app.catalog_event_rx,
+        &app.catalog_cmd_tx,
+    );
+    flushed?;
     app.list.image_cache.clear();
     app.editor.image_cache.clear();
     app.editor.image_decode_tx = None;

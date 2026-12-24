@@ -1,5 +1,6 @@
 use super::*;
 use crate::editor_document::EditorDocument;
+use crate::keybinds::StorageKeybinds;
 use crate::list_view::*;
 use crate::popups::*;
 use crate::templates::Template;
@@ -120,18 +121,7 @@ impl App {
             self.set_temporary_status_static("Select a physical folder, not a virtual folder");
             return;
         }
-        let result = (|| -> anyhow::Result<std::path::PathBuf> {
-            let _guard = self.storage.write_guard()?;
-            let path = self.storage.folder_template_config_path(folder)?;
-            // Never overwrite an existing configuration when opening the editor.
-            if !path.try_exists()? {
-                self.storage.create_template_document_locked(
-                    &path,
-                    crate::templates::DEFAULT_FOLDER_TEMPLATE_CONFIG,
-                )?;
-            }
-            Ok(path)
-        })();
+        let result = self.storage.open_folder_template_config(folder);
         match result {
             Ok(path) => {
                 self.popups.active = None;
@@ -349,10 +339,7 @@ template = """
 """
 "#;
 
-        let result = self.storage.write_guard().and_then(|_guard| {
-            self.storage
-                .create_template_document_locked(&path, skeleton)
-        });
+        let result = self.storage.create_template_document(&path, skeleton);
         if let Err(e) = result {
             self.set_temporary_status(&format!("Failed to create template: {e}"));
             return;
@@ -602,7 +589,7 @@ template = """
         self.sort_notes();
         self.refresh_visual_list();
 
-        if let Ok(mut config) = crate::config::ClinConfig::load().0 {
+        if let Ok(mut config) = crate::config::load().0 {
             config.list.default_sort_field = Some(self.list.sort_field);
             config.list.default_sort_order = Some(self.list.sort_order);
             if let Err(e) = config.save() {
@@ -939,7 +926,7 @@ template = """
             .trim()
             .parse::<usize>()
             .map_err(|_| anyhow::anyhow!("Please enter a valid non-negative number."))?;
-        let mut config = crate::config::ClinConfig::load().0?;
+        let mut config = crate::config::load().0?;
         match mode {
             GoalsPopupMode::WordGoal => config.goals.word_goal = value,
             GoalsPopupMode::NoteGoal => config.goals.note_goal = value,
@@ -1209,7 +1196,8 @@ template = """
         }
         let mut candidate = self.config.clone();
         candidate.core.storage_path = Some(selected_path.clone());
-        let (storage_result, warnings) = crate::storage::Storage::init_with_config(&candidate);
+        let (storage_result, warnings) =
+            crate::storage::Storage::init_with_config(&candidate, crate::session::is_drawing);
         let storage = match storage_result {
             Ok(storage) => storage,
             Err(error) => {
@@ -1227,7 +1215,7 @@ template = """
             }
             return;
         }
-        previous_config.saved_source = candidate.saved_source.clone();
+        previous_config.rebase_on(&candidate);
         self.config = candidate;
         self.setup_rebootstrap = Some(crate::setup::SetupRebootstrapRequest {
             storage,
@@ -1245,7 +1233,7 @@ template = """
             self.config.features.canvas_view.is_enabled(),
             self.config.features.draw_view.is_enabled(),
         );
-        if let Ok(fresh) = crate::config::ClinConfig::load().0 {
+        if let Ok(fresh) = crate::config::load().0 {
             self.config = fresh;
         }
         let new_availability = (

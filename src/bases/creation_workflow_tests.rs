@@ -1,4 +1,5 @@
 use super::*;
+use crate::keybinds::PresetBindings;
 use crate::popups::{ActivePopup, CreateFormatPopup, NoteFormat};
 
 fn popup_key(app: &mut App, code: KeyCode) {

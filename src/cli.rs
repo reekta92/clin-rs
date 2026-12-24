@@ -7,6 +7,26 @@ mod calendar;
 mod canvas;
 mod configuration;
 pub(crate) mod context;
+
+fn match_mode() -> impl clap::builder::TypedValueParser<Value = crate::search::MatchMode> {
+    use crate::search::MatchMode;
+    use clap::builder::{PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new(["literal", "fuzzy"]).map(|s| match s.as_str() {
+        "literal" => MatchMode::Literal,
+        _ => MatchMode::Fuzzy,
+    })
+}
+
+fn conflict_policy()
+-> impl clap::builder::TypedValueParser<Value = crate::migration::ConflictPolicy> {
+    use crate::migration::ConflictPolicy;
+    use clap::builder::{PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new(["error", "skip", "overwrite"]).map(|s| match s.as_str() {
+        "skip" => ConflictPolicy::Skip,
+        "overwrite" => ConflictPolicy::Overwrite,
+        _ => ConflictPolicy::Error,
+    })
+}
 pub(crate) mod execute;
 pub use execute::entrypoint;
 mod discovery;
@@ -267,7 +287,7 @@ pub struct SearchArgs {
     #[arg(long)]
     pub pinned: bool,
     /// Matching mode for title/path and body text.
-    #[arg(long = "match", value_enum, default_value = "literal")]
+    #[arg(long = "match", value_parser = match_mode(), default_value = "literal")]
     pub mode: crate::search::MatchMode,
     #[command(flatten)]
     pub page: Pagination,
@@ -391,7 +411,7 @@ pub enum SubnotesCmd {
         query: String,
         #[arg(long)]
         parent: Option<String>,
-        #[arg(long = "match", value_enum, default_value = "literal")]
+        #[arg(long = "match", value_parser = match_mode(), default_value = "literal")]
         mode: crate::search::MatchMode,
         #[command(flatten)]
         page: Pagination,
@@ -1135,7 +1155,7 @@ pub struct MigrationArgs {
     /// Destination; defaults to the selected --vault or configured storage path.
     #[arg(long)]
     pub to: Option<PathBuf>,
-    #[arg(long, value_enum, default_value = "error")]
+    #[arg(long, value_parser = conflict_policy(), default_value = "error")]
     pub conflict: crate::migration::ConflictPolicy,
     /// Convert notes/ to the root and templates/ to .clin/templates/.
     #[arg(long)]

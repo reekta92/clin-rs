@@ -16,19 +16,7 @@ use std::sync::{
 mod mutations;
 mod sync;
 
-fn failure(error: anyhow::Error, cancelled: &AtomicBool) -> anyhow::Error {
-    if crate::operation::error_code(&error) != ErrorCode::PartialCompletion
-        && cancelled.load(Ordering::Relaxed)
-    {
-        OperationError::new(ErrorCode::Interrupted, "Calendar operation cancelled").into()
-    } else if error.downcast_ref::<OperationError>().is_some()
-        || error.downcast_ref::<std::io::Error>().is_some()
-    {
-        error
-    } else {
-        OperationError::new(ErrorCode::InvalidInput, format!("Calendar: {error:#}")).into()
-    }
-}
+use crate::calendar::store::failure;
 
 fn resource(resource: &Resource) -> (Value, Option<String>) {
     let draft = ical::Draft::from_source(&resource.source);

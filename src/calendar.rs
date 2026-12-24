@@ -7,9 +7,9 @@ use ratatui::widgets::{Block, Padding, Paragraph};
 
 use crate::app_theme::AppThemeColors;
 
-pub(crate) mod dav;
-pub(crate) mod ical;
-pub(crate) mod store;
+pub(crate) use clin_core::calendar::dav;
+pub(crate) use clin_core::calendar::ical;
+pub(crate) use clin_core::calendar::store;
 pub(crate) mod view;
 
 #[cfg(test)]

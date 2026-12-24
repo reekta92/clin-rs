@@ -1,5 +1,6 @@
 //! Clin owns document IDs, key resolution, chrome and clipboard transport.
 //! The upstream `draw` crate owns the drawing document and its interactions.
+use crate::keybinds::SequenceConfig;
 use crate::{
     app::{App, HelpTab},
     keybinds::{DrawAction, KeyMatcher, Keybinds, MatchOutcome},

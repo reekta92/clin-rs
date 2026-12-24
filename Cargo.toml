@@ -95,17 +95,15 @@ assets = [
 ]
 
 [dependencies]
+clin-core = { version = "0.1.0", git = "https://github.com/reekta92/clin-core", rev = "ce44fc2d069e0e15ee2f8cb364d87cf7a2ff5c5d" }
 draw = { package = "draw-rs", version = "0.1.5" }
 anyhow = "1.0"
 base64 = "0.23"
 arboard = "3.6.1"
-bincode = { version = "2.0", default-features = false, features = ["std", "serde"] }
 clap = { version = "4", features = ["derive"] }
 jiff = "0.2.41"
-calcard-next = { version = "3.0.1", default-features = false }
 csv = "1.3"
 crossterm = "0.29"
-directories = "6.0"
 fuzzy-matcher = "0.3.7"
 lru = "0.19.0"
 image = { version = "0.25.10", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
@@ -133,16 +131,10 @@ syntect = { version = "5.2", default-features = false, features = ["default-synt
 unicode-width = "0.2"
 unicode-segmentation = "1.13"
 notify = "8.2.0"
-same-file = "1"
 ring = "0.17.14"
 rayon = "1.12"
 regex = "1"
-quick-xml = "0.41"
-ryu-js = "1.0.3"
-rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
 strum = { version = "0.28", features = ["derive"] }
-yaml-edit = { version = "0.3.2", default-features = false }
-which = "8.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

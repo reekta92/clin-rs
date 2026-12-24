@@ -25,11 +25,11 @@ pub(crate) mod editor_document;
 pub(crate) mod editor_session;
 pub mod event_source;
 mod frame_pacer;
-pub mod frontmatter;
-pub mod fsutil;
+pub use clin_core::frontmatter;
+pub use clin_core::fsutil;
 pub mod goals;
 pub mod graf_adapter;
-mod http;
+use clin_core::http;
 pub mod image_render {
     pub mod cache;
     pub(crate) mod remote;
@@ -41,15 +41,15 @@ pub mod image_render {
 }
 pub mod keybinds;
 pub mod list_view;
-pub mod local_state;
+pub use clin_core::local_state;
 pub mod markdown;
-pub mod migration;
-pub mod note_index;
-pub mod operation;
+pub use clin_core::migration;
+pub use clin_core::note_index;
+pub use clin_core::operation;
 pub mod outline {
     pub mod app;
     pub mod input;
-    pub mod parse;
+    pub use clin_core::outline::parse;
     pub mod render;
     pub mod state;
 }
@@ -65,7 +65,7 @@ pub mod perf_tests;
 pub mod pinstar_adapter;
 pub mod popups;
 pub mod preview;
-pub mod search;
+pub use clin_core::search;
 pub mod session;
 pub mod setup;
 pub mod snapshot;
@@ -74,7 +74,6 @@ pub mod templates;
 pub mod text_edit;
 pub mod todo;
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::overlay::{OverlayState, OverlayView, ViewKind};
@@ -107,7 +106,7 @@ use ratatui::layout::Rect;
 
 pub mod app;
 pub mod events;
-pub mod storage;
+pub use clin_core::storage;
 pub mod ui;
 use app::*;
 use events::*;
@@ -159,35 +158,28 @@ fn process_watcher_events(app: &mut App) -> bool {
     let Some(ref rx) = app.fs_event_rx else {
         return false;
     };
-    let mut overflow = app.fs_overflow.swap(false, Ordering::SeqCst);
-    let mut template_config_changed = false;
-    while let Ok(evt) = rx.try_recv() {
-        if app.watcher_pending_events.len() >= 512 {
-            overflow = true;
-            break;
-        }
-        if !matches!(evt.event.kind, notify::EventKind::Access(_)) {
-            for path in &evt.event.paths {
-                let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-                app.list.image_cache.invalidate(path);
-                app.list.image_cache.invalidate(&canonical);
-                app.editor.image_cache.invalidate(path);
-                app.editor.image_cache.invalidate(&canonical);
-            }
+    let changes = clin_core::watcher::poll(
+        &app.storage.notes_dir,
+        rx,
+        &app.fs_overflow,
+        &mut app.watcher_pending_events,
+        &mut app.watcher_window_start,
+        |path| {
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+            app.list.image_cache.invalidate(path);
+            app.list.image_cache.invalidate(&canonical);
+            app.editor.image_cache.invalidate(path);
+            app.editor.image_cache.invalidate(&canonical);
+
             if let Some(loader) = &mut app.list.preview_loader {
                 loader.invalidate();
             }
             app.list.pending_preview_update = true;
-            template_config_changed |= evt.event.paths.iter().any(|path| {
-                path.starts_with(&app.storage.notes_dir)
-                    && crate::templates::is_folder_template_config(path)
-            });
-            app.watcher_pending_events.push(evt);
-        }
-    }
+        },
+    );
     // Configs are UI items, not note summaries. Refresh them immediately, even
     // while note-catalog events wait for the debounce window.
-    if template_config_changed {
+    if changes.templates_changed {
         let selection = app.capture_list_selection();
         app.refresh_visual_list();
         // Config rows can shift visual indices. Keep bulk selection attached
@@ -195,173 +187,22 @@ fn process_watcher_events(app: &mut App) -> bool {
         app.restore_list_selection(selection);
     }
 
-    if overflow {
+    if changes.overflow {
         app.list.image_cache.clear();
         app.editor.image_cache.clear();
         if let Some(loader) = &mut app.list.preview_loader {
             loader.invalidate();
         }
         app.list.pending_preview_update = true;
-        app.watcher_pending_events.clear();
+    }
+    if changes.reconcile {
         app.request_notes_reconcile();
-        app.watcher_window_start = None;
-        return template_config_changed;
+    } else if !changes.paths.is_empty() {
+        app.send_catalog_paths(changes.paths);
     }
-
-    if app.watcher_pending_events.is_empty() && app.watcher_window_start.is_none() {
-        return template_config_changed;
-    }
-
-    if app.watcher_window_start.is_none() {
-        if let Some(first) = app.watcher_pending_events.first() {
-            app.watcher_window_start = Some(first.observed_at);
-        } else {
-            app.watcher_window_start = Some(Instant::now());
-        }
-    }
-
-    let Some(window_start) = app.watcher_window_start else {
-        return template_config_changed;
-    };
-    if Instant::now() < window_start + Duration::from_millis(250) {
-        return template_config_changed;
-    }
-
-    app.watcher_window_start = None;
-    let events = std::mem::take(&mut app.watcher_pending_events);
-
-    let mut changes_map: HashMap<String, crate::app::catalog::PathChange> = HashMap::new();
-    let mut needs_full_reconcile = false;
-
-    'events_loop: for watched in events {
-        use notify::EventKind;
-        use notify::event::{ModifyKind, RenameMode};
-
-        let ev = watched.event;
-        if ev.paths.is_empty() {
-            needs_full_reconcile = true;
-            break 'events_loop;
-        }
-
-        match ev.kind {
-            EventKind::Access(_) => continue,
-            EventKind::Create(_)
-            | EventKind::Modify(ModifyKind::Data(_))
-            | EventKind::Modify(ModifyKind::Metadata(_)) => {
-                for path in &ev.paths {
-                    if path.is_dir() {
-                        needs_full_reconcile = true;
-                        break 'events_loop;
-                    }
-                    if let Ok(rel) = path.strip_prefix(&app.storage.notes_dir) {
-                        if let Some(rel_str) = rel.to_str() {
-                            let norm_id = rel_str.replace('\\', "/");
-                            changes_map.insert(
-                                norm_id.clone(),
-                                crate::app::catalog::PathChange::Upsert(norm_id),
-                            );
-                        } else {
-                            needs_full_reconcile = true;
-                            break 'events_loop;
-                        }
-                    } else {
-                        needs_full_reconcile = true;
-                        break 'events_loop;
-                    }
-                }
-            }
-            EventKind::Remove(_) => {
-                for path in &ev.paths {
-                    if let Ok(rel) = path.strip_prefix(&app.storage.notes_dir) {
-                        if let Some(rel_str) = rel.to_str() {
-                            let norm_id = rel_str.replace('\\', "/");
-                            changes_map.insert(
-                                norm_id.clone(),
-                                crate::app::catalog::PathChange::Remove(norm_id),
-                            );
-                        } else {
-                            needs_full_reconcile = true;
-                            break 'events_loop;
-                        }
-                    } else {
-                        needs_full_reconcile = true;
-                        break 'events_loop;
-                    }
-                }
-            }
-            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if ev.paths.len() == 2 => {
-                let old_p = &ev.paths[0];
-                let new_p = &ev.paths[1];
-                if let (Ok(rel_old), Ok(rel_new)) = (
-                    old_p.strip_prefix(&app.storage.notes_dir),
-                    new_p.strip_prefix(&app.storage.notes_dir),
-                ) {
-                    if let (Some(old_str), Some(new_str)) = (rel_old.to_str(), rel_new.to_str()) {
-                        let old_norm = old_str.replace('\\', "/");
-                        let new_norm = new_str.replace('\\', "/");
-                        changes_map.insert(
-                            old_norm.clone(),
-                            crate::app::catalog::PathChange::Remove(old_norm),
-                        );
-                        changes_map.insert(
-                            new_norm.clone(),
-                            crate::app::catalog::PathChange::Upsert(new_norm),
-                        );
-                    } else {
-                        needs_full_reconcile = true;
-                        break 'events_loop;
-                    }
-                } else {
-                    needs_full_reconcile = true;
-                    break 'events_loop;
-                }
-            }
-            _ => {
-                needs_full_reconcile = true;
-                break 'events_loop;
-            }
-        }
-        if needs_full_reconcile || changes_map.len() > 512 {
-            needs_full_reconcile = true;
-            break;
-        }
-    }
-
-    changes_map
-        .retain(|id, _| !crate::templates::is_folder_template_config(std::path::Path::new(id)));
-    if needs_full_reconcile || changes_map.len() > 512 {
-        app.request_notes_reconcile();
-    } else if !changes_map.is_empty() {
-        let changes: Vec<_> = changes_map.into_values().collect();
-        app.send_catalog_paths(changes);
-    }
-    template_config_changed
+    changes.templates_changed
 }
 
-fn perform_orderly_catalog_shutdown(app: &mut App) {
-    app.catalog_generation.fetch_add(1, Ordering::SeqCst);
-    while app.catalog_event_rx.try_recv().is_ok() {}
-
-    let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(0);
-    let deadline = Instant::now() + Duration::from_millis(500);
-
-    while Instant::now() < deadline {
-        if app
-            .catalog_cmd_tx
-            .try_send(crate::app::catalog::CatalogCommand::Flush {
-                ack: ack_tx.clone(),
-            })
-            .is_ok()
-            && ack_rx.recv_timeout(Duration::from_millis(100)).is_ok()
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let _ = app
-        .catalog_cmd_tx
-        .try_send(crate::app::catalog::CatalogCommand::Shutdown);
-}
 /// Kitty-protocol enhancement flags clin runs with for a given mouse mode.
 /// Shared by `TerminalGuard::enter` and `app::resume_from_external` so the
 /// pushed set on resume matches the one the guard pushed at session start.
@@ -627,9 +468,7 @@ fn run_tui_session(app: &mut App) -> Result<()> {
                 let fresh = App::new_deferred(request.storage.clone())?;
                 if request.previous_path.exists() && request.previous_path != request.selected_path
                 {
-                    let paths = crate::paths::AppPaths::discover(
-                        crate::config::ClinConfig::config_path()?,
-                    )?;
+                    let paths = crate::paths::discover(crate::config::ClinConfig::config_path()?)?;
                     crate::local_state::record_storage_migration(
                         &paths.state_path(),
                         &request.previous_path,
@@ -646,8 +485,10 @@ fn run_tui_session(app: &mut App) -> Result<()> {
                             "failed to restore previous config after vault switch error: {error}"
                         )
                     })?;
-                    let (storage, _) =
-                        crate::storage::Storage::init_with_config(&request.previous_config);
+                    let (storage, _) = crate::storage::Storage::init_with_config(
+                        &request.previous_config,
+                        crate::session::is_drawing,
+                    );
                     let storage = storage.with_context(|| {
                         format!(
                             "failed to restore previous vault after vault switch error: {error}"
@@ -1043,7 +884,6 @@ where
             }
         }
     }
-    perform_orderly_catalog_shutdown(app);
     Ok(())
 }
 

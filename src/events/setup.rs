@@ -2,6 +2,7 @@
 //! inline Esc→confirm overlay. No text inputs.
 
 use crate::app::App;
+use crate::keybinds::SequenceConfig;
 use crate::keybinds::{MatchOutcome, SetupAction};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;

@@ -1,6 +1,5 @@
 use ratatui::{prelude::*, widgets::*};
 use ratatui_textarea::TextArea;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_width::UnicodeWidthStr;
 
 use super::PopupSize;
@@ -686,12 +685,7 @@ pub fn unix_ts_to_local(unix_ts: u64) -> jiff::Zoned {
         .to_zoned(jiff::tz::TimeZone::system())
 }
 
-pub fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_else(|_| Duration::from_secs(0))
-        .as_secs()
-}
+pub use clin_core::now_unix_secs;
 
 pub(crate) fn format_configured_date(
     date: impl Into<jiff::fmt::strtime::BrokenDownTime>,

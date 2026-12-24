@@ -2,6 +2,7 @@ use super::KeybindsCmd;
 use super::context::CommandContext;
 use super::output::Output;
 use crate::config::{KeybindPreset, document};
+use crate::keybinds::PresetBindings;
 use crate::keybinds::{KeyCombo, Keybinds, KeybindsToml};
 use crate::operation::{ErrorCode, OperationError};
 use anyhow::Result;
@@ -17,7 +18,7 @@ pub(super) fn run(
     action: KeybindsCmd,
 ) -> Result<Output> {
     let preset = preset.unwrap_or(context.config.core.keybind_preset);
-    let paths = crate::paths::AppPaths::discover(context.config_path.clone())?;
+    let paths = crate::paths::discover(context.config_path.clone())?;
     let path = paths
         .config_dir()
         .join("keybinds")

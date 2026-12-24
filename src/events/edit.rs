@@ -1,6 +1,7 @@
 use crate::actions::Action;
 use crate::app::{App, EditFocus, EditSidebar};
 use crate::keybinds::EditAction;
+use crate::keybinds::SequenceConfig;
 use crate::text_edit::{MouseTextSelection, apply_text_shortcuts, update_selection_for_move};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};

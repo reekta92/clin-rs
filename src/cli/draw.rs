@@ -3,7 +3,7 @@ use super::output::Output;
 use super::visual::{document_path, export, invalid, saved};
 use super::{ContentInput, Pagination};
 use crate::operation::{ErrorCode, OperationError};
-use crate::storage::{Storage, documents::DocumentSnapshot};
+use crate::storage::Storage;
 use anyhow::{Result, ensure};
 use clap::Subcommand;
 use draw::{DRAW_SCHEMA_VERSION, DrawData, DrawElement, DrawItem, DrawItemId, DrawTransform};
@@ -130,8 +130,7 @@ fn edit(
     } else {
         baseline.source().to_owned()
     };
-    let after = DocumentSnapshot::loaded(path.to_owned(), source.clone());
-    let mut output = saved(&after, changed)?;
+    let mut output = saved(path, &source, changed)?;
     output.data["id"] = json!(id);
     output.text = format!(
         "{path}\t{id}\t{}\n",
@@ -248,8 +247,7 @@ pub(super) fn run(context: &CommandContext, action: DrawCmd) -> Result<Output> {
             document_path(&storage, &path, "draw")?;
             let source = serde_json::to_string(&DrawData::default())?;
             let writer = storage.saved_data_writer()?;
-            let predicted = DocumentSnapshot::loaded(path.clone(), source.clone());
-            saved(&predicted, true)?
+            saved(&path, &source, true)?
                 .after_publication(writer.create_document(&path, &source).map(|_| ()))
         }
         DrawCmd::Get { path, raw } => {

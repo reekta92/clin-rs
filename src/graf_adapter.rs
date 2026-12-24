@@ -6,6 +6,7 @@
 //! keybinds resolve actions here ("clin keybinds win") and drive the lib via
 //! `graf::apply_action` / `graf::handle_graph_mouse`.
 
+use crate::keybinds::SequenceConfig;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -132,16 +133,40 @@ pub fn clin_settings(config: &ClinConfig) -> GrafSettings {
         looking_glass_height: g.visual.looking_glass_height,
         show_grid: true, // clin has no config knob; historical default
         colors: graf::settings::ColorOverrides {
-            node_color: g.visual.colors.node_color,
-            edge_color: g.visual.colors.edge_color,
-            label_color: g.visual.colors.label_color,
-            selection_ring_color: g.visual.colors.selection_ring_color,
-            border_color: g.visual.colors.border_color,
+            node_color: g
+                .visual
+                .colors
+                .node_color
+                .map(crate::app_theme::terminal_color),
+            edge_color: g
+                .visual
+                .colors
+                .edge_color
+                .map(crate::app_theme::terminal_color),
+            label_color: g
+                .visual
+                .colors
+                .label_color
+                .map(crate::app_theme::terminal_color),
+            selection_ring_color: g
+                .visual
+                .colors
+                .selection_ring_color
+                .map(crate::app_theme::terminal_color),
+            border_color: g
+                .visual
+                .colors
+                .border_color
+                .map(crate::app_theme::terminal_color),
             title_color: None,
             grid_color: None,
             legend_text_color: None,
             status_bar_color: None,
-            background_color: g.visual.colors.background_color,
+            background_color: g
+                .visual
+                .colors
+                .background_color
+                .map(crate::app_theme::terminal_color),
         },
         ..Default::default()
     };
@@ -183,15 +208,19 @@ pub fn clin_theme(
     // Base = upstream default palette; the shared fields are overridden
     // from clin's own theme resolution below.
     let mut t = GrafThemeColors::resolve(&GrafSettings::default());
-    t.node_colors = c.node_colors;
-    t.edge_color = c.edge_color;
-    t.border_color = c.border_color;
-    t.label_color = c.label_color;
-    t.selected_indicator_color = c.selected_indicator_color;
-    t.background_color = c.background_color;
-    t.minimap_border_color = c.minimap_border_color;
-    t.minimap_viewport_color = c.minimap_viewport_color;
-    t.minimap_bg_color = c.minimap_bg_color;
+    t.node_colors = c
+        .node_colors
+        .into_iter()
+        .map(crate::app_theme::terminal_color)
+        .collect();
+    t.edge_color = crate::app_theme::terminal_color(c.edge_color);
+    t.border_color = crate::app_theme::terminal_color(c.border_color);
+    t.label_color = crate::app_theme::terminal_color(c.label_color);
+    t.selected_indicator_color = crate::app_theme::terminal_color(c.selected_indicator_color);
+    t.background_color = c.background_color.map(crate::app_theme::terminal_color);
+    t.minimap_border_color = crate::app_theme::terminal_color(c.minimap_border_color);
+    t.minimap_viewport_color = crate::app_theme::terminal_color(c.minimap_viewport_color);
+    t.minimap_bg_color = c.minimap_bg_color.map(crate::app_theme::terminal_color);
     t.highlight_fg = Some(app_theme.highlight_fg);
     t.highlight_bg = Some(app_theme.highlight_bg);
     t.menu_bg_color = Some(

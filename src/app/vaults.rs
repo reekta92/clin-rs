@@ -55,7 +55,11 @@ impl App {
         let mut candidate = self.config.clone();
 
         let (storage_result, warnings) = if crate::config::has_storage_path_override() {
-            crate::storage::Storage::init_with_config_at(&candidate, &path)
+            crate::storage::Storage::init_with_config_at(
+                &candidate,
+                &path,
+                crate::session::is_drawing,
+            )
         } else {
             candidate.core.storage_path = Some(path.clone());
             for vault in [&self.storage.data_dir, &path] {
@@ -67,7 +71,7 @@ impl App {
                     candidate.core.vaults.push(vault.clone());
                 }
             }
-            crate::storage::Storage::init_with_config(&candidate)
+            crate::storage::Storage::init_with_config(&candidate, crate::session::is_drawing)
         };
 
         let storage = match storage_result {
@@ -83,7 +87,7 @@ impl App {
                 self.set_temporary_status(&format!("Failed to save config: {error}"));
                 return;
             }
-            previous_config.saved_source = candidate.saved_source.clone();
+            previous_config.rebase_on(&candidate);
             self.config = candidate;
         }
 

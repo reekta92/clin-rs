@@ -2,6 +2,28 @@ use crate::config::UiConfig;
 use crate::config::themes::theme_colors;
 use crate::config::{Background, Theme};
 use ratatui::style::{Color, Style};
+pub(crate) fn terminal_color(color: crate::config::Color) -> Color {
+    use crate::config::Color as C;
+    match color {
+        C::Black => Color::Black,
+        C::Blue => Color::Blue,
+        C::Cyan => Color::Cyan,
+        C::DarkGray => Color::DarkGray,
+        C::Gray => Color::Gray,
+        C::Green => Color::Green,
+        C::LightCyan => Color::LightCyan,
+        C::LightMagenta => Color::LightMagenta,
+        C::Magenta => Color::Magenta,
+        C::Red => Color::Red,
+        C::Reset => Color::Reset,
+        C::White => Color::White,
+        C::Yellow => Color::Yellow,
+        C::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+pub(crate) fn parse_hex_color(text: &str) -> Option<Color> {
+    crate::config::parse_hex_color(text).map(terminal_color)
+}
 
 /// Slot order of `ThemeColors::node_colors`, defined by PALETTES in config/themes.rs.
 const SLOT_ACCENT: usize = 0;
@@ -85,136 +107,114 @@ impl AppThemeColors {
                         .node_colors
                         .get(SLOT_ACCENT)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Cyan),
                     heading: tc
                         .node_colors
                         .get(SLOT_HEADING)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Yellow),
                     success: tc
                         .node_colors
                         .get(SLOT_HEADING)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Green),
                     warning: tc
                         .node_colors
                         .get(SLOT_HEADING)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Yellow),
                     destructive: tc
                         .node_colors
                         .get(SLOT_DESTRUCTIVE)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Red),
-                    muted: tc.border_color,
-                    text: tc.label_color,
-                    fg: tc.selected_indicator_color,
-                    bg: tc.background_color,
-                    border: tc.border_color,
+                    muted: terminal_color(tc.border_color),
+                    text: terminal_color(tc.label_color),
+                    fg: terminal_color(tc.selected_indicator_color),
+                    bg: tc.background_color.map(terminal_color),
+                    border: terminal_color(tc.border_color),
                     tag: tc
                         .node_colors
                         .get(SLOT_TAG)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::LightMagenta),
                     folder: tc
                         .node_colors
                         .get(SLOT_FOLDER)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Blue),
                     pinned: tc
                         .node_colors
                         .get(SLOT_PINNED)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Yellow),
                     smart: tc
                         .node_colors
                         .get(SLOT_SMART)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::LightMagenta),
                     subnote: tc
                         .node_colors
                         .get(SLOT_SUBNOTE)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::LightCyan),
-                    highlight_fg: tc.background_color.unwrap_or(Color::Black),
+                    highlight_fg: tc
+                        .background_color
+                        .map(terminal_color)
+                        .unwrap_or(Color::Black),
                     highlight_bg: tc
                         .node_colors
                         .get(SLOT_ACCENT)
                         .copied()
+                        .map(terminal_color)
                         .unwrap_or(Color::Cyan),
-                    selection_indicator: tc.selected_indicator_color,
+                    selection_indicator: terminal_color(tc.selected_indicator_color),
                     hint_bar_style: crate::config::HintBarStyle::default(),
                     icon_mode: crate::config::IconMode::default(),
                 }
             }
         };
-        if let Some(c) = config
-            .accent
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.accent.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.accent = c;
         }
-        if let Some(c) = config
-            .heading
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.heading.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.heading = c;
         }
-        if let Some(c) = config
-            .success
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.success.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.success = c;
         }
-        if let Some(c) = config
-            .destructive
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.destructive.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.destructive = c;
         }
-        if let Some(c) = config
-            .muted
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.muted.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.muted = c;
         }
-        if let Some(c) = config
-            .text
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.text.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.text = c;
         }
-        if let Some(c) = config
-            .border
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.border.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.border = c;
         }
-        if let Some(c) = config
-            .tag
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.tag.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.tag = c;
         }
-        if let Some(c) = config
-            .folder
-            .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
-        {
+        if let Some(c) = config.folder.as_ref().and_then(|h| parse_hex_color(h)) {
             colors.folder = c;
         }
         if let Some(c) = config
             .background_color
             .as_ref()
-            .and_then(|h| crate::config::parse_hex_color(h))
+            .and_then(|h| parse_hex_color(h))
         {
             colors.bg = Some(c);
         }
@@ -225,31 +225,27 @@ impl AppThemeColors {
 
     fn from_custom_chrome(c: &crate::config::CustomChrome, bg_enum: &Background) -> Self {
         Self {
-            accent: crate::config::parse_hex_color(&c.accent).unwrap_or(Color::Cyan),
-            heading: crate::config::parse_hex_color(&c.heading).unwrap_or(Color::Reset),
-            success: crate::config::parse_hex_color(&c.success).unwrap_or(Color::Reset),
-            warning: crate::config::parse_hex_color(&c.warning).unwrap_or(Color::Reset),
-            destructive: crate::config::parse_hex_color(&c.destructive).unwrap_or(Color::Reset),
-            muted: crate::config::parse_hex_color(&c.muted).unwrap_or(Color::Reset),
-            text: crate::config::parse_hex_color(&c.text).unwrap_or(Color::Reset),
-            fg: crate::config::parse_hex_color(&c.fg).unwrap_or(Color::Reset),
+            accent: parse_hex_color(&c.accent).unwrap_or(Color::Cyan),
+            heading: parse_hex_color(&c.heading).unwrap_or(Color::Reset),
+            success: parse_hex_color(&c.success).unwrap_or(Color::Reset),
+            warning: parse_hex_color(&c.warning).unwrap_or(Color::Reset),
+            destructive: parse_hex_color(&c.destructive).unwrap_or(Color::Reset),
+            muted: parse_hex_color(&c.muted).unwrap_or(Color::Reset),
+            text: parse_hex_color(&c.text).unwrap_or(Color::Reset),
+            fg: parse_hex_color(&c.fg).unwrap_or(Color::Reset),
             bg: match bg_enum {
                 Background::Transparent => None,
-                Background::Solid => c
-                    .background
-                    .as_ref()
-                    .and_then(|h| crate::config::parse_hex_color(h)),
+                Background::Solid => c.background.as_ref().and_then(|h| parse_hex_color(h)),
             },
-            border: crate::config::parse_hex_color(&c.border).unwrap_or(Color::Reset),
-            tag: crate::config::parse_hex_color(&c.tag).unwrap_or(Color::Reset),
-            folder: crate::config::parse_hex_color(&c.folder).unwrap_or(Color::Reset),
-            pinned: crate::config::parse_hex_color(&c.pinned).unwrap_or(Color::Reset),
-            smart: crate::config::parse_hex_color(&c.smart).unwrap_or(Color::Reset),
-            subnote: crate::config::parse_hex_color(&c.subnote).unwrap_or(Color::Reset),
-            highlight_fg: crate::config::parse_hex_color(&c.highlight_fg).unwrap_or(Color::Reset),
-            highlight_bg: crate::config::parse_hex_color(&c.highlight_bg).unwrap_or(Color::Reset),
-            selection_indicator: crate::config::parse_hex_color(&c.selection_indicator)
-                .unwrap_or(Color::Reset),
+            border: parse_hex_color(&c.border).unwrap_or(Color::Reset),
+            tag: parse_hex_color(&c.tag).unwrap_or(Color::Reset),
+            folder: parse_hex_color(&c.folder).unwrap_or(Color::Reset),
+            pinned: parse_hex_color(&c.pinned).unwrap_or(Color::Reset),
+            smart: parse_hex_color(&c.smart).unwrap_or(Color::Reset),
+            subnote: parse_hex_color(&c.subnote).unwrap_or(Color::Reset),
+            highlight_fg: parse_hex_color(&c.highlight_fg).unwrap_or(Color::Reset),
+            highlight_bg: parse_hex_color(&c.highlight_bg).unwrap_or(Color::Reset),
+            selection_indicator: parse_hex_color(&c.selection_indicator).unwrap_or(Color::Reset),
             hint_bar_style: crate::config::HintBarStyle::default(),
             icon_mode: crate::config::IconMode::default(),
         }

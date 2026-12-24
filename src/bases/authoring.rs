@@ -6,6 +6,7 @@ use super::{
     state::BasesState,
     write::{Operation, Outcome, WriteTask},
 };
+use crate::keybinds::SequenceConfig;
 use crate::{
     app::App,
     frontmatter::properties::{PropertyDocument, parse_mapping},

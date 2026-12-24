@@ -7,6 +7,7 @@
 //! per-vault orthogonal-connections preference. Canvas engine state lives in
 //! [`pinstar::PinstarState`].
 
+use crate::keybinds::SequenceConfig;
 use crossterm::event::{Event, KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -327,9 +328,9 @@ impl PinstarPlugin {
         // Load per-vault orthogonal preference.
         if let Ok(vault_id) = crate::local_state::vault_identity_path(&storage.data_dir) {
             let vault_key = vault_id.to_string_lossy().into_owned();
-            if let Ok(paths) = crate::paths::AppPaths::discover(
-                crate::config::ClinConfig::config_path().unwrap_or_default(),
-            ) && let Ok(st) = crate::local_state::LocalState::load(&paths.state_path())
+            if let Ok(paths) =
+                crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())
+                && let Ok(st) = crate::local_state::LocalState::load(&paths.state_path())
                 && let Some(vs) = st.vaults.get(&vault_key)
             {
                 state.orthogonal_connections = vs.canvas_orthogonal;
@@ -514,9 +515,9 @@ impl PinstarPlugin {
     fn persist_orthogonal(&self, app: &App) {
         if let Ok(vault_id) = crate::local_state::vault_identity_path(&app.storage.data_dir) {
             let vault_key = vault_id.to_string_lossy().into_owned();
-            if let Ok(paths) = crate::paths::AppPaths::discover(
-                crate::config::ClinConfig::config_path().unwrap_or_default(),
-            ) {
+            if let Ok(paths) =
+                crate::paths::discover(crate::config::ClinConfig::config_path().unwrap_or_default())
+            {
                 let value = self.state.orthogonal_connections;
                 let _ = crate::local_state::LocalState::update(&paths.state_path(), |s| {
                     s.vaults

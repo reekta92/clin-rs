@@ -159,10 +159,16 @@ impl App {
         }
     }
 
-    fn apply_catalog_event(&mut self, event: crate::app::catalog::CatalogEvent) -> bool {
-        let mut changed = false;
+    fn apply_catalog_event(&mut self, mut event: crate::app::catalog::CatalogEvent) -> bool {
         use crate::app::catalog::CatalogEvent;
         let cur_gen = self.catalog_generation.load(Ordering::SeqCst);
+        let changed = crate::app::catalog::apply_event(
+            &mut event,
+            cur_gen,
+            &mut self.notes,
+            &mut self.note_stamps,
+            &mut self.catalog_folders,
+        );
         match event {
             CatalogEvent::Started { generation, total } => {
                 if generation == cur_gen {
@@ -172,51 +178,13 @@ impl App {
             }
             CatalogEvent::Delta {
                 generation,
-                upserts,
-                removed,
-                folders,
+
                 processed,
                 total,
+                ..
             } => {
                 if generation == cur_gen {
                     self.catalog_status = Some(format!("Validating notes… {processed}/{total}"));
-
-                    let mut data_changed = false;
-                    if let Some(f) = folders
-                        && self.catalog_folders != f
-                    {
-                        self.catalog_folders = f;
-                        data_changed = true;
-                    }
-
-                    if !upserts.is_empty() || !removed.is_empty() {
-                        data_changed = true;
-                        let removed_set: HashSet<&str> =
-                            removed.iter().map(|s| s.as_str()).collect();
-                        self.notes.retain(|n| !removed_set.contains(n.id.as_str()));
-                        for r in &removed {
-                            self.note_stamps.remove(r);
-                        }
-
-                        let mut upsert_map: HashMap<
-                            String,
-                            (NoteSummary, crate::storage::FileStamp),
-                        > = upserts
-                            .into_iter()
-                            .map(|(summary, stamp)| (summary.id.clone(), (summary, stamp)))
-                            .collect();
-                        for note in &mut self.notes {
-                            if let Some((summary, stamp)) = upsert_map.remove(&note.id) {
-                                self.note_stamps.insert(note.id.clone(), stamp);
-                                *note = summary;
-                            }
-                        }
-                        for (id, (summary, stamp)) in upsert_map {
-                            self.note_stamps.insert(id, stamp);
-                            self.notes.push(summary);
-                        }
-                    }
-                    changed |= data_changed;
 
                     self.set_default_status();
                 }
@@ -225,19 +193,10 @@ impl App {
                 generation,
                 complete,
                 warnings,
-                snapshot,
+                ..
             } => {
                 if generation == cur_gen {
                     if complete {
-                        // A cancelled generation may have cached updates the app never received.
-                        (self.notes, self.note_stamps) = snapshot
-                            .into_iter()
-                            .map(|(note, stamp)| {
-                                let id = note.id.clone();
-                                (note, (id, stamp))
-                            })
-                            .unzip();
-                        changed = true;
                         self.initial_load_done = true;
                         self.catalog_status = None;
                         if !warnings.is_empty() {
@@ -809,8 +768,7 @@ impl App {
             body: note.content.clone(),
             input: None,
         };
-        let _lease = self.storage.recovery_guard(false)?;
-        let result = self.storage.write_editor_draft(baseline, &recovery);
+        let result = self.storage.retain_editor_draft(baseline, &recovery);
         self.open_loaded_note(note_id, note, None);
         self.editor.autosave_status = crate::editor::AutosaveStatus::Unsaved;
         self.editor.autosave_timer = None;
@@ -1922,7 +1880,7 @@ mod external_editor_tests {
         let mut config = crate::config::ClinConfig::default();
         config.core.storage_path = Some(root.path().join("vault"));
         config.save()?;
-        let (storage, _) = crate::storage::Storage::init();
+        let (storage, _) = crate::session::init_storage();
         let mut app = App::new(storage?)?;
         app.storage.create_document("note.md", "private preview")?;
         app.open_note_at_line("note.md", None);
@@ -1955,7 +1913,7 @@ mod external_editor_tests {
         let mut config = crate::config::ClinConfig::default();
         config.core.storage_path = Some(root.path().join("vault"));
         config.save()?;
-        let (storage, _) = crate::storage::Storage::init();
+        let (storage, _) = crate::session::init_storage();
         let mut app = App::new(storage?)?;
         app.storage.set_subnotes(
             "note.md",
@@ -2005,7 +1963,7 @@ mod external_editor_tests {
             let mut config = crate::config::ClinConfig::default();
             config.core.storage_path = Some(root.path().join("vault"));
             config.save()?;
-            let (storage, _) = crate::storage::Storage::init();
+            let (storage, _) = crate::session::init_storage();
             let storage = storage?;
             storage.create_document("note.md", "---\n# keep\nscore: 1\n---\noriginal")?;
             let mut app = App::new(storage.clone())?;

@@ -2,6 +2,8 @@ use super::{
     BasesAction, CanvasAction, DrawAction, EditAction, GraphAction, HelpAction, KeyCombo,
     KeyMatcher, Keybinds, KeybindsToml, ListAction, MatchOutcome, OutlineAction, SetupAction,
 };
+#[cfg(test)]
+use crate::keybinds::PresetBindings;
 use anyhow::{Context, Result};
 use crossterm::event::KeyEvent;
 use std::collections::BTreeMap;
