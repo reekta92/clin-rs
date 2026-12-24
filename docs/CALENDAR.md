@@ -15,14 +15,14 @@ calendar = true # Controls the Notes widget strip; the Calendar view remains ava
 
 ## Schedule and link notes
 
-Choose **Schedule Note** with a Markdown note selected in Notes, then fill out its event. Alternatively, press `n` in Calendar. Title, start, end, location, description, repeat rule, and calendar are editable. `Tab` changes fields; `Ctrl+S` saves. Validation errors retain your input. `Esc` cancels.
+Choose **Schedule Note** with a Markdown note selected in Notes to add a new event directly, or **Manage Note Events** to view, add, edit, delete, or unlink all events linked to that note. Alternatively, press `n` in Calendar. Title, start, end, location, description, repeat rule, and calendar are editable. `Tab` changes fields; `Ctrl+S` saves. Validation errors retain your input. `Esc` cancels.
 
 - `2026-10-23` specifies an all-day event. Its end date is exclusive: October 23 through October 25 uses end `2026-10-26`.
 - `2026-10-23T10:30` specifies system-local time. An RFC3339 value such as `2026-10-23T10:30:00+03:00` supplies an explicit offset. Ambiguous or nonexistent local times require an offset.
 - Repeat accepts an RFC 5545 RRULE, for example `FREQ=WEEKLY;BYDAY=MO,WE`. Newly entered date-times are stored as UTC, so their recurrence follows UTC across daylight-saving changes. Imported IANA timezone recurrences retain their timezone when their schedule is unchanged.
 - Choose Local, or a discovered writable CalDAV collection. Sync once to discover remote choices. Existing events keep their calendar.
 
-Select a date and event, then press `a` to link or unlink a Markdown note. On an empty date, `a` chooses a note and opens a new event form. Several notes may link to one event. When a date has multiple linked notes, Month cells show the first linked note’s name followed by `+N notes`, counting the remaining unique notes across that date’s events. Dates with multiple events likewise show the first event followed by `+N events`. Week, Day and Agenda show every linked note beneath its event, with each note on its own line. The sidebar event list does the same; selecting a note row selects its event. Press `o` or `Enter`, choose a linked note, and open it in the editor. Leaving that editor returns to Calendar.
+Press `a` in Calendar to pick a Markdown note and open its **Note events** popup. Inside the popup, press `a`/`n` to add another event to the note, `e`/`r`/`Enter` to edit the selected event series, `d`/`x`/`Delete` to delete the event series and unlink it from the note (or clean up a missing event link), `u` to unlink an event without deleting it, or `l` (when a calendar event is selected) to link or unlink that event. One note can hold several linked events in its frontmatter, and several notes may link to one event. When a date has multiple linked notes, Month cells show the first linked note’s name followed by `+N notes`, counting the remaining unique notes across that date’s events. Dates with multiple events likewise show the first event followed by `+N events`. Week, Day and Agenda show every linked note beneath its event, with each note on its own line. The sidebar event list does the same; selecting a note row selects its event. Press `o` or `Enter`, choose a linked note, and open it in the editor. Leaving that editor returns to Calendar.
 
 Links are stored in the note's frontmatter and survive native rename/move:
 
@@ -52,7 +52,7 @@ Use the editor's **Open Link Preview** binding (`Alt+l` by default) with the cur
 | `J`, `K` | Next/previous event in any view |
 | `n`, `e` | New event / edit selected series |
 | `Delete` or `x` | Confirm deletion of the entire series |
-| `a`, `o` or `Enter` | Link/unlink note / open linked note |
+| `a`, `o` or `Enter` | Manage note events / open linked note |
 | `y` | Copy date/event reference |
 | `i`, `E` | Import / export iCalendar |
 | `s`, `r` | Sync CalDAV / reload from disk |

@@ -17,7 +17,7 @@ use ratatui::{prelude::*, widgets::*};
 use ratatui_textarea::TextArea;
 use std::collections::BTreeMap;
 
-const HELP: &str = "m/w/d/A  Month / Week / Day / Agenda\nhjkl / Arrows  Navigate dates/events    PgUp/PgDn  Previous/next period\nt  Today    J/K  Select event    Tab  Next view\nn  New event    e  Edit series    Delete  Delete series\na  Link note (or schedule note on an empty date)\no / Enter  Open linked note    c  Resolve sync conflict\ny  Copy inline date/event reference\ni  Import .ics    E  Export .ics (new file only)\ns  Sync CalDAV    r  Reload from disk\nEsc  Return to Notes    ?  This help\n\nDate input: YYYY-MM-DD (all day; end date exclusive)\nTime input: YYYY-MM-DDTHH:MM (local), or RFC3339 with offset.\nRepeat: RFC 5545 RRULE, e.g. FREQ=WEEKLY;BYDAY=MO,WE\nEdits and deletes apply to the entire series.\nTimes display in your system timezone. Note links remain local.";
+const HELP: &str = "m/w/d/A  Month / Week / Day / Agenda\nhjkl / Arrows  Navigate dates/events    PgUp/PgDn  Previous/next period\nt  Today    J/K  Select event    Tab  Next view\nn  New event    e  Edit series    Delete  Delete series\na  Manage note events (add/edit/delete/link)\no / Enter  Open linked note    c  Resolve sync conflict\ny  Copy inline date/event reference\ni  Import .ics    E  Export .ics (new file only)\ns  Sync CalDAV    r  Reload from disk\nEsc  Return to Notes    ?  This help\n\nDate input: YYYY-MM-DD (all day; end date exclusive)\nTime input: YYYY-MM-DDTHH:MM (local), or RFC3339 with offset.\nRepeat: RFC 5545 RRULE, e.g. FREQ=WEEKLY;BYDAY=MO,WE\nEdits and deletes apply to the entire series.\nTimes display in your system timezone. Note links remain local.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Display {
@@ -90,9 +90,40 @@ pub enum Dialog {
         resource: Option<String>,
         open: bool,
     },
-    Delete(String),
+    NoteEvents(Box<NoteEventsDialog>),
+    Delete {
+        id: String,
+        return_to: Option<NoteEventsReturn>,
+    },
     Conflict(String),
     Help,
+}
+
+pub struct NoteEventsDialog {
+    pub note: String,
+    current_resource: Option<String>,
+    items: Vec<NoteEventItem>,
+    selected: usize,
+    scroll_offset: usize,
+    rects: Vec<(Rect, usize)>,
+}
+
+struct NoteEventItem {
+    id: String,
+    title: String,
+    when: String,
+    sort_key: (bool, String, String, String),
+    calendar: String,
+    recurring: bool,
+    conflict: bool,
+    readonly: bool,
+    missing: bool,
+}
+
+pub struct NoteEventsReturn {
+    note: String,
+    current_resource: Option<String>,
+    select_resource: Option<String>,
 }
 
 pub struct Form {
@@ -102,6 +133,7 @@ pub struct Form {
     collection: usize,
     choices: Vec<(Option<String>, String)>,
     note: Option<String>,
+    return_to: Option<NoteEventsReturn>,
     rects: Vec<(Rect, usize)>,
 }
 
@@ -322,6 +354,16 @@ impl View {
     }
 
     pub fn begin_form(&mut self, app: &App, id: Option<&str>, note: Option<String>) -> Result<()> {
+        self.begin_form_with_return(app, id, note, None)
+    }
+
+    fn begin_form_with_return(
+        &mut self,
+        app: &App,
+        id: Option<&str>,
+        note: Option<String>,
+        return_to: Option<NoteEventsReturn>,
+    ) -> Result<()> {
         let resource = id.and_then(|id| app.calendar.data().resources.iter().find(|r| r.id == id));
         if let Some(resource) = resource {
             Self::editable(app, resource)?;
@@ -379,10 +421,45 @@ impl View {
             collection,
             choices,
             note,
+            return_to,
             rects: Vec::new(),
         })));
         self.error = None;
         Ok(())
+    }
+
+    pub fn begin_note_events(
+        &mut self,
+        app: &App,
+        note: String,
+        current_resource: Option<String>,
+        select_resource: Option<&str>,
+    ) -> Result<()> {
+        let items = load_note_event_items(app, &note)?;
+        let current_resource = active_resource(app, current_resource);
+        let selected = select_resource
+            .or(current_resource.as_deref())
+            .and_then(|target| items.iter().position(|item| item.id == target))
+            .unwrap_or(0);
+        self.dialog = Some(Dialog::NoteEvents(Box::new(NoteEventsDialog {
+            note,
+            current_resource,
+            items,
+            selected,
+            scroll_offset: 0,
+            rects: Vec::new(),
+        })));
+        self.error = None;
+        Ok(())
+    }
+
+    fn reopen_note_events(&mut self, app: &App, ret: NoteEventsReturn) -> Result<()> {
+        self.begin_note_events(
+            app,
+            ret.note,
+            ret.current_resource,
+            ret.select_resource.as_deref(),
+        )
     }
 
     pub fn begin_path(&mut self, app: &App, import: bool) {
@@ -411,7 +488,7 @@ impl View {
             if open {
                 "Open linked note"
             } else {
-                "Link note / schedule note"
+                "Note events"
             },
             &app.app_theme,
         );
@@ -524,6 +601,33 @@ impl View {
             .update(&app.storage, |data| data.resolve_conflict(id, keep_local))
     }
 
+    fn unlink_in_note_events(
+        &mut self,
+        app: &mut App,
+        state: &mut NoteEventsDialog,
+        id: &str,
+    ) -> Result<()> {
+        store::set_note_link(&app.storage, &state.note, id, false)?;
+        app.refresh_note_single(None, &state.note);
+        self.links_revision = None;
+        state.items = load_note_event_items(app, &state.note)?;
+        state.selected = state.selected.min(state.items.len().saturating_sub(1));
+        self.error = None;
+        Ok(())
+    }
+
+    fn finish_form_save(&mut self, app: &mut App, form: &mut Form) -> Result<bool> {
+        self.save_form(app, form)?;
+        if let Some(mut ret) = form.return_to.take() {
+            ret.select_resource = form.id.clone().or(ret.select_resource);
+            if let Err(error) = self.reopen_note_events(app, ret) {
+                self.error = Some(format!("{error:#}"));
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn dialog_event(
         &mut self,
         app: &mut App,
@@ -532,7 +636,7 @@ impl View {
     ) -> Result<(OverlayResult, bool)> {
         if matches!(
             dialog,
-            Dialog::Help | Dialog::Conflict(_) | Dialog::Delete(_)
+            Dialog::Help | Dialog::Conflict(_) | Dialog::Delete { .. }
         ) {
             let delta = match &event {
                 Event::Key(key) => match key.code {
@@ -563,11 +667,22 @@ impl View {
             }
         }
         let mut close = false;
+        let mut keep_error = false;
         let mut result = OverlayResult::Continue;
         if let Event::Key(key) = &event
             && key.code == KeyCode::Esc
         {
             self.error = None;
+            let return_to = match dialog {
+                Dialog::Form(form) => form.return_to.take(),
+                Dialog::Delete { return_to, .. } => return_to.take(),
+                _ => None,
+            };
+            if let Some(ret) = return_to
+                && let Err(error) = self.reopen_note_events(app, ret)
+            {
+                self.error = Some(format!("{error:#}"));
+            }
             return Ok((result, true));
         }
         match dialog {
@@ -576,14 +691,14 @@ impl View {
                     if key.code == KeyCode::Char('s')
                         && key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
-                    self.save_form(app, form)?;
+                    keep_error = self.finish_form_save(app, form)?;
                     close = true;
                 }
                 Event::Key(key) => match key.code {
                     KeyCode::Tab => form.focus = (form.focus + 1) % 7,
                     KeyCode::BackTab => form.focus = (form.focus + 6) % 7,
                     KeyCode::Enter if form.focus == 6 => {
-                        self.save_form(app, form)?;
+                        keep_error = self.finish_form_save(app, form)?;
                         close = true;
                     }
                     KeyCode::Enter => form.focus += 1,
@@ -660,12 +775,8 @@ impl View {
                             if let Some((id, _)) = popup.results.get(popup.selected).cloned() {
                                 if *open {
                                     result = OverlayResult::NoteOpened(id);
-                                } else if let Some(resource) = resource {
-                                    store::toggle_note_link(&app.storage, &id, resource)?;
-                                    app.refresh_note_single(None, &id);
-                                    self.links_revision = None;
                                 } else {
-                                    self.begin_form(app, None, Some(id))?;
+                                    self.begin_note_events(app, id, resource.clone(), None)?;
                                 }
                                 close = true;
                             }
@@ -681,11 +792,168 @@ impl View {
                     self.filter_notes(app, popup, resource.as_deref(), *open);
                 }
             }
-            Dialog::Delete(id) => {
+            Dialog::NoteEvents(state) => match event {
+                Event::Key(key) => match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.selected = state.selected.saturating_sub(1);
+                        self.error = None;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.selected =
+                            (state.selected + 1).min(state.items.len().saturating_sub(1));
+                        self.error = None;
+                    }
+                    KeyCode::PageUp => {
+                        state.selected = state.selected.saturating_sub(5);
+                        self.error = None;
+                    }
+                    KeyCode::PageDown => {
+                        state.selected =
+                            (state.selected + 5).min(state.items.len().saturating_sub(1));
+                        self.error = None;
+                    }
+                    KeyCode::Home => {
+                        state.selected = 0;
+                        self.error = None;
+                    }
+                    KeyCode::End => {
+                        state.selected = state.items.len().saturating_sub(1);
+                        self.error = None;
+                    }
+                    KeyCode::Char('a' | 'n') => {
+                        let ret = NoteEventsReturn {
+                            note: state.note.clone(),
+                            current_resource: state.current_resource.clone(),
+                            select_resource: None,
+                        };
+                        self.begin_form_with_return(
+                            app,
+                            None,
+                            Some(state.note.clone()),
+                            Some(ret),
+                        )?;
+                        close = true;
+                    }
+                    KeyCode::Char('e' | 'r') | KeyCode::Enter => {
+                        if let Some(item) = state.items.get(state.selected) {
+                            ensure!(
+                                !item.missing,
+                                "Event no longer exists; press u or d to remove the link"
+                            );
+                            let id = item.id.clone();
+                            let ret = NoteEventsReturn {
+                                note: state.note.clone(),
+                                current_resource: state.current_resource.clone(),
+                                select_resource: Some(id.clone()),
+                            };
+                            self.begin_form_with_return(app, Some(&id), None, Some(ret))?;
+                            close = true;
+                        }
+                    }
+                    KeyCode::Char('d' | 'x') | KeyCode::Delete => {
+                        if let Some(item) = state.items.get(state.selected) {
+                            let id = item.id.clone();
+                            if item.missing {
+                                self.unlink_in_note_events(app, state, &id)?;
+                            } else {
+                                let resource = app
+                                    .calendar
+                                    .data()
+                                    .resources
+                                    .iter()
+                                    .find(|r| r.id == id && !r.deleted)
+                                    .context("Event no longer exists")?;
+                                Self::editable(app, resource)?;
+                                self.dialog = Some(Dialog::Delete {
+                                    id: id.clone(),
+                                    return_to: Some(NoteEventsReturn {
+                                        note: state.note.clone(),
+                                        current_resource: state.current_resource.clone(),
+                                        select_resource: Some(id),
+                                    }),
+                                });
+                                close = true;
+                            }
+                        }
+                    }
+                    KeyCode::Char('u') => {
+                        if let Some(item) = state.items.get(state.selected) {
+                            let id = item.id.clone();
+                            self.unlink_in_note_events(app, state, &id)?;
+                        }
+                    }
+                    KeyCode::Char('l') => {
+                        if let Some(current) = active_resource(app, state.current_resource.clone())
+                        {
+                            store::toggle_note_link(&app.storage, &state.note, &current)?;
+                            app.refresh_note_single(None, &state.note);
+                            self.links_revision = None;
+                            state.items = load_note_event_items(app, &state.note)?;
+                            if let Some(index) =
+                                state.items.iter().position(|item| item.id == current)
+                            {
+                                state.selected = index;
+                            } else {
+                                state.selected =
+                                    state.selected.min(state.items.len().saturating_sub(1));
+                            }
+                            self.error = None;
+                        }
+                    }
+                    _ => {}
+                },
+                Event::Mouse(mouse) => {
+                    match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            if let Some((_, index)) = state.rects.iter().find(|(rect, _)| {
+                                rect.contains(Position::new(mouse.column, mouse.row))
+                            }) {
+                                state.selected = *index;
+                                self.error = None;
+                            }
+                        }
+                        MouseEventKind::ScrollUp => {
+                            state.selected = state.selected.saturating_sub(1);
+                        }
+                        MouseEventKind::ScrollDown => {
+                            state.selected =
+                                (state.selected + 1).min(state.items.len().saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            },
+            Dialog::Delete { id, return_to } => {
                 if let Event::Key(key) = event
                     && key.code == KeyCode::Char('y')
                 {
                     self.delete(app, id)?;
+                    let mut unlink_error = None;
+                    if let Some(ret) = return_to.as_ref() {
+                        match store::set_note_link(&app.storage, &ret.note, id, false) {
+                            Ok(()) => {
+                                app.refresh_note_single(None, &ret.note);
+                                self.links_revision = None;
+                            }
+                            Err(error) => {
+                                unlink_error = Some(format!(
+                                    "Event deleted; could not unlink note: {error:#}"
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(mut ret) = return_to.take() {
+                        ret.select_resource = None;
+                        if let Err(error) = self.reopen_note_events(app, ret) {
+                            self.error = Some(format!("{error:#}"));
+                            keep_error = true;
+                        }
+                    }
+                    if let Some(error) = unlink_error {
+                        self.error = Some(error);
+                        keep_error = true;
+                    }
                     close = true;
                 }
             }
@@ -710,7 +978,7 @@ impl View {
                 }
             }
         }
-        if close {
+        if close && !keep_error {
             self.error = None;
         }
         Ok((result, close))
@@ -768,7 +1036,10 @@ impl View {
             }
             KeyCode::Delete | KeyCode::Char('x') => {
                 if let Some(id) = self.selected_event().map(|e| e.resource.clone()) {
-                    self.dialog = Some(Dialog::Delete(id));
+                    self.dialog = Some(Dialog::Delete {
+                        id,
+                        return_to: None,
+                    });
                 }
             }
             KeyCode::Char('a') => self.begin_notes(app, false),
@@ -1429,7 +1700,7 @@ impl View {
         self.rows.extend(hits);
         if self.visible.is_empty() {
             frame.render_widget(
-                Paragraph::new("No events. n: new · a: schedule note")
+                Paragraph::new("No events. n: new · a: note events")
                     .style(Style::default().fg(theme.muted)),
                 inner,
             );
@@ -1505,7 +1776,7 @@ impl View {
                 lines.push(Line::from(event.description.clone()));
             }
             lines.push(Line::from(""));
-            lines.push(Line::from("Linked notes (a: link/unlink · o: open):"));
+            lines.push(Line::from("Linked notes (a: note events · o: open):"));
             for note in self.links.get(&event.resource).into_iter().flatten() {
                 lines.push(Line::styled(
                     note.clone(),
@@ -1516,7 +1787,7 @@ impl View {
         } else {
             vec![
                 Line::from("Select a date or event."),
-                Line::from("n: create event · a: schedule note"),
+                Line::from("n: create event · a: note events"),
             ]
         };
         frame.render_widget(
@@ -1526,6 +1797,102 @@ impl View {
             inner,
         );
     }
+}
+
+fn active_resource(app: &App, id: Option<String>) -> Option<String> {
+    let id = id?;
+    app.calendar
+        .store
+        .as_ref()?
+        .data
+        .resources
+        .iter()
+        .any(|r| r.id == id && !r.deleted)
+        .then_some(id)
+}
+
+fn format_event_when(draft: &Draft) -> String {
+    if let Ok(start) = jiff::civil::Date::strptime("%Y-%m-%d", &draft.start) {
+        if let Ok(end) = jiff::civil::Date::strptime("%Y-%m-%d", &draft.end)
+            && end > start.tomorrow().unwrap_or(start)
+        {
+            return format!("{}..{}", draft.start, draft.end);
+        }
+        return draft.start.clone();
+    }
+    draft
+        .start
+        .get(..16)
+        .map_or_else(|| draft.start.clone(), |s| s.replace('T', " "))
+}
+
+fn load_note_event_items(app: &App, note: &str) -> Result<Vec<NoteEventItem>> {
+    let baseline = app.storage.load_document(note)?;
+    let ids = store::note_link_ids(baseline.source())?;
+    let data = app.calendar.data();
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let item = if let Some(resource) = data.resources.iter().find(|r| r.id == id && !r.deleted)
+        {
+            let calendar = resource
+                .collection
+                .as_ref()
+                .and_then(|url| data.collections.iter().find(|c| &c.url == url))
+                .map_or_else(|| "Local".to_owned(), |c| c.name.clone());
+            let conflict = resource.conflict.is_some();
+            let readonly = !conflict
+                && data
+                    .editable(resource, &app.config.calendar.caldav)
+                    .is_err();
+            match Draft::from_source(&resource.source) {
+                Ok(draft) => {
+                    let when = format_event_when(&draft);
+                    let recurring = resource.recurring().unwrap_or(false);
+                    NoteEventItem {
+                        sort_key: (false, draft.start, draft.title.clone(), id.clone()),
+                        id,
+                        title: draft.title,
+                        when,
+                        calendar,
+                        recurring,
+                        conflict,
+                        readonly,
+                        missing: false,
+                    }
+                }
+                Err(_) => NoteEventItem {
+                    sort_key: (false, String::new(), id.clone(), id.clone()),
+                    title: format!("{id} (uneditable source)"),
+                    when: String::new(),
+                    id,
+                    calendar,
+                    recurring: false,
+                    conflict,
+                    readonly: true,
+                    missing: false,
+                },
+            }
+        } else {
+            NoteEventItem {
+                sort_key: (true, String::new(), id.clone(), id.clone()),
+                title: format!("Missing event · {id}"),
+                when: String::new(),
+                id,
+                calendar: String::new(),
+                recurring: false,
+                conflict: false,
+                readonly: false,
+                missing: true,
+            }
+        };
+        items.push(item);
+    }
+    items.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+    Ok(items)
 }
 
 fn note_label(note: &str) -> String {
@@ -1600,14 +1967,36 @@ fn render_dialog(
     scroll: &mut usize,
 ) {
     if let Dialog::Notes {
-        popup, resource, ..
+        popup,
+        resource,
+        open,
     } = dialog
     {
-        let links = resource
+        let current_links = resource
             .as_ref()
             .and_then(|id| links.get(id))
             .cloned()
             .unwrap_or_default();
+        let active_ids: std::collections::HashSet<&str> = app
+            .calendar
+            .store
+            .as_ref()
+            .map(|s| s.data.resources.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .filter(|r| !r.deleted)
+            .map(|r| r.id.as_str())
+            .collect();
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (event_id, notes) in links {
+            if active_ids.contains(event_id.as_str()) {
+                for note in notes {
+                    *counts.entry(note.as_str()).or_insert(0) += 1;
+                }
+            }
+        }
+        let has_current = resource.is_some();
+        let open = *open;
         crate::ui::quick_search::draw_quick_search(
             frame,
             area,
@@ -1615,14 +2004,25 @@ fn render_dialog(
             &app.app_theme,
             12,
             |(id, title), _, _| {
-                Line::from(format!(
-                    "{} {title} · {id}",
-                    if links.contains(id) {
-                        "[linked]"
+                let prefix = if has_current {
+                    if current_links.contains(id) {
+                        "[linked] "
                     } else {
-                        "[ ]"
+                        "[ ] "
                     }
-                ))
+                } else {
+                    ""
+                };
+                let count = if open {
+                    String::new()
+                } else {
+                    match counts.get(id.as_str()).copied().unwrap_or(0) {
+                        0 => String::new(),
+                        1 => " · 1 event".into(),
+                        n => format!(" · {n} events"),
+                    }
+                };
+                Line::from(format!("{prefix}{title} · {id}{count}"))
             },
             app.config.ui.icon_mode,
         );
@@ -1630,27 +2030,31 @@ fn render_dialog(
     }
     let size = match dialog {
         Dialog::Path { .. } => crate::ui::PopupSize::Content(6),
-        Dialog::Delete(_) => crate::ui::PopupSize::Confirm,
+        Dialog::Delete { .. } => crate::ui::PopupSize::Confirm,
         _ => crate::ui::PopupSize::Large,
     };
-    let title = match dialog {
+    let title: String = match dialog {
         Dialog::Form(form) => {
             if form.id.is_some() {
-                "Edit event series"
+                "Edit event series".into()
             } else {
-                "New event"
+                "New event".into()
             }
         }
         Dialog::Path { import, .. } => {
             if *import {
-                "Import iCalendar"
+                "Import iCalendar".into()
             } else {
-                "Export iCalendar"
+                "Export iCalendar".into()
             }
         }
-        Dialog::Delete(_) => "Delete event series?",
-        Dialog::Conflict(_) => "Resolve CalDAV conflict",
-        Dialog::Help => "Calendar help",
+        Dialog::NoteEvents(state) => format!(
+            "Note events · {}",
+            crate::fsutil::sanitize_for_terminal(&state.note)
+        ),
+        Dialog::Delete { .. } => "Delete event series?".into(),
+        Dialog::Conflict(_) => "Resolve CalDAV conflict".into(),
+        Dialog::Help => "Calendar help".into(),
         Dialog::Notes { .. } => unreachable!(),
     };
     let hints: Vec<(String, &str)> = match dialog {
@@ -1660,7 +2064,28 @@ fn render_dialog(
             ("Tab".into(), "next field"),
         ],
         Dialog::Path { .. } => vec![("Enter".into(), "confirm"), ("Esc".into(), "cancel")],
-        Dialog::Delete(_) => vec![
+        Dialog::NoteEvents(state) => {
+            let mut hints = vec![
+                ("a".into(), "add"),
+                ("e".into(), "edit"),
+                ("d".into(), "delete"),
+                ("u".into(), "unlink"),
+            ];
+            if let Some(current) = &state.current_resource {
+                let linked = state.items.iter().any(|item| &item.id == current);
+                hints.push((
+                    "l".into(),
+                    if linked {
+                        "unlink current"
+                    } else {
+                        "link current"
+                    },
+                ));
+            }
+            hints.push(("Esc".into(), "close"));
+            hints
+        }
+        Dialog::Delete { .. } => vec![
             ("y".into(), "delete series"),
             ("Esc".into(), "cancel"),
             ("↑/↓".into(), "scroll"),
@@ -1676,9 +2101,9 @@ fn render_dialog(
     let inner = crate::ui::draw_confirm_popup_frame(
         frame,
         area,
-        title,
+        &title,
         size,
-        matches!(dialog, Dialog::Delete(_) | Dialog::Conflict(_)),
+        matches!(dialog, Dialog::Delete { .. } | Dialog::Conflict(_)),
         Some(crate::ui::PopupHints::Keybinds(&hints)),
         &app.app_theme,
     );
@@ -1759,13 +2184,27 @@ fn render_dialog(
             }
         }
         Dialog::Path { input, .. } => frame.render_widget(&*input, parts[0]),
-        Dialog::Delete(_) => render_dialog_text(
-            frame,
-            parts[0],
-            "Delete every occurrence of this event? Notes remain intact. A synced deletion reaches the server on the next sync.",
-            scroll,
-            &app.app_theme,
-        ),
+        Dialog::NoteEvents(state) => render_note_events_dialog(frame, parts[0], state, app),
+        Dialog::Delete { id, return_to } => {
+            let text = if let Some(ret) = return_to {
+                let others = links
+                    .get(id)
+                    .map_or(0, |notes| notes.iter().filter(|n| **n != ret.note).count());
+                let note = crate::fsutil::sanitize_for_terminal(&ret.note);
+                if others > 0 {
+                    format!(
+                        "Delete every occurrence of this event and unlink it from {note}? Also linked to {others} other note(s) (use u in Note events to unlink only). A synced deletion reaches the server on the next sync."
+                    )
+                } else {
+                    format!(
+                        "Delete every occurrence of this event and unlink it from {note}? Note content remains intact. A synced deletion reaches the server on the next sync."
+                    )
+                }
+            } else {
+                "Delete every occurrence of this event? Notes remain intact. A synced deletion reaches the server on the next sync.".into()
+            };
+            render_dialog_text(frame, parts[0], &text, scroll, &app.app_theme);
+        }
         Dialog::Conflict(id) => {
             let text = app.calendar.data().resources.iter().find(|r| &r.id == id).map_or_else(|| "Event unavailable".into(), |r| {
                 let local = Draft::from_source(&r.source).map_or_else(|_| r.id.clone(), |d| format!("{} · {} to {}", d.title, d.start, d.end));
@@ -1777,6 +2216,183 @@ fn render_dialog(
         Dialog::Help => render_dialog_text(frame, parts[0], HELP, scroll, &app.app_theme),
         Dialog::Notes { .. } => {}
     }
+}
+
+fn render_note_events_dialog(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut NoteEventsDialog,
+    app: &App,
+) {
+    let theme = &app.app_theme;
+    state.rects.clear();
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let list_area = if let Some(current_id) = &state.current_resource
+        && area.height >= 3
+    {
+        let linked = state.items.iter().any(|item| &item.id == current_id);
+        let summary = app
+            .calendar
+            .store
+            .as_ref()
+            .map(|s| s.data.resources.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .find(|r| &r.id == current_id && !r.deleted)
+            .and_then(|r| Draft::from_source(&r.source).ok())
+            .map(|d| {
+                format!(
+                    "{} ({})",
+                    crate::fsutil::sanitize_for_terminal(&d.title),
+                    format_event_when(&d)
+                )
+            })
+            .unwrap_or_else(|| current_id.clone());
+        let banner = Line::from(vec![
+            Span::styled("Selected: ", Style::default().fg(theme.muted)),
+            Span::styled(
+                summary,
+                Style::default().fg(if linked { theme.subnote } else { theme.accent }),
+            ),
+            Span::styled(
+                if linked {
+                    " [linked · l to unlink]"
+                } else {
+                    " [l to link]"
+                },
+                Style::default().fg(theme.muted),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(banner).style(theme.bg_style()),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        Rect::new(
+            area.x,
+            area.y + 2,
+            area.width,
+            area.height.saturating_sub(2),
+        )
+    } else {
+        area
+    };
+    if state.items.is_empty() {
+        let message = if state.current_resource.is_some() {
+            "No events in this note. Press a to add an event, or l to link the selected event."
+        } else {
+            "No events in this note. Press a to add an event."
+        };
+        frame.render_widget(
+            Paragraph::new(message)
+                .wrap(Wrap { trim: false })
+                .style(theme.bg_style().fg(theme.muted)),
+            list_area,
+        );
+        return;
+    }
+    let viewport = list_area.height as usize;
+    if viewport == 0 {
+        return;
+    }
+    state.selected = state.selected.min(state.items.len() - 1);
+    if state.selected < state.scroll_offset {
+        state.scroll_offset = state.selected;
+    } else if state.selected >= state.scroll_offset + viewport {
+        state.scroll_offset = state.selected + 1 - viewport;
+    }
+    state.scroll_offset = state
+        .scroll_offset
+        .min(state.items.len().saturating_sub(viewport));
+    let content_w = list_area.width.saturating_sub(1).max(1);
+    for (row, (index, item)) in state
+        .items
+        .iter()
+        .enumerate()
+        .skip(state.scroll_offset)
+        .take(viewport)
+        .enumerate()
+    {
+        let rect = Rect::new(list_area.x, list_area.y + row as u16, content_w, 1);
+        state.rects.push((rect, index));
+        let selected = index == state.selected;
+        let row_style = if selected {
+            Style::default()
+                .bg(theme.highlight_bg)
+                .fg(theme.highlight_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            calendar_section_style(theme, index % 2 != 0, false).fg(theme.text)
+        };
+        let mut spans = Vec::new();
+        if !item.when.is_empty() {
+            let when_style = if selected {
+                row_style
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            spans.push(Span::styled(format!("{}  ", item.when), when_style));
+        }
+        let title_style = if selected {
+            row_style
+        } else if item.missing || item.conflict {
+            Style::default().fg(theme.warning)
+        } else if item.readonly {
+            Style::default().fg(theme.muted)
+        } else {
+            Style::default().fg(theme.subnote)
+        };
+        spans.push(Span::styled(
+            crate::fsutil::sanitize_for_terminal(&item.title).into_owned(),
+            title_style,
+        ));
+        let mut badges = Vec::new();
+        if state.current_resource.as_deref() == Some(item.id.as_str()) {
+            badges.push("[current]");
+        }
+        if item.recurring {
+            badges.push("[repeat]");
+        }
+        if item.conflict {
+            badges.push("[conflict]");
+        }
+        if item.readonly {
+            badges.push("[read-only]");
+        }
+        if !item.calendar.is_empty() && item.calendar != "Local" {
+            let badge_style = if selected {
+                row_style
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            spans.push(Span::styled(
+                format!(
+                    "  · {}",
+                    crate::fsutil::sanitize_for_terminal(&item.calendar)
+                ),
+                badge_style,
+            ));
+        }
+        if !badges.is_empty() {
+            let badge_style = if selected {
+                row_style
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            spans.push(Span::styled(format!("  {}", badges.join(" ")), badge_style));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)).style(row_style), rect);
+    }
+    crate::ui::scrollbar::draw_scrollbar(
+        frame,
+        crate::ui::scrollbar::track_rect(list_area),
+        state.items.len(),
+        viewport,
+        state.scroll_offset,
+        state.items.len().saturating_sub(viewport),
+        theme,
+    );
 }
 
 fn render_dialog_text(

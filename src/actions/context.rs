@@ -199,6 +199,7 @@ pub(super) fn scope(id: &str) -> Option<Scope> {
         | "insert.url_new"
         | "insert.clipboard_new" => List,
         "calendar.schedule_note"
+        | "calendar.manage_note_events"
         | "note.rasterize"
         | "manage_subnotes_list"
         | "outline.open"
@@ -309,7 +310,8 @@ pub(super) fn eligible(id: &str, app: &App, context: &ActionContext) -> bool {
         }
         Note => {
             list && text
-                && (id != "calendar.schedule_note" || note.is_some_and(|id| id.ends_with(".md")))
+                && (!matches!(id, "calendar.schedule_note" | "calendar.manage_note_events")
+                    || note.is_some_and(|id| id.ends_with(".md")))
                 && (!matches!(id, "outline.open" | "manage_subnotes_list")
                     || context.note_id == app.get_selected_note_id())
         }

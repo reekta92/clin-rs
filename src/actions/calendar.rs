@@ -36,6 +36,11 @@ pub(super) fn commands() -> Vec<Box<dyn Action>> {
             "Assign the selected note to a date, time, or recurring event",
         ),
         (
+            "calendar.manage_note_events",
+            "Manage Note Events",
+            "Add, edit, delete, or unlink calendar events for the selected note",
+        ),
+        (
             "calendar.import",
             "Calendar: Import iCalendar",
             "Import event series from an .ics file",

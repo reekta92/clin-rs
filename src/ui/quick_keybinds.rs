@@ -82,7 +82,7 @@ pub fn draw_quick_keybinds(frame: &mut Frame, app: &App) {
             ("n / e / Delete", "New / edit / delete event"),
             ("hjkl / Arrows", "Navigate dates / events"),
             ("J / K", "Next / previous event"),
-            ("a / o", "Link / open note"),
+            ("a / o", "Note events / open note"),
             ("s / i / E", "Sync / import / export"),
             ("?", "Calendar help"),
             ("Esc", "Back to Notes"),

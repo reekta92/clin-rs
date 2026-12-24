@@ -1057,6 +1057,12 @@ fn calendar_form_retains_invalid_input_and_renders_all_views_at_small_sizes() {
     }
     drive(&mut f.app, key(KeyCode::Char('a')));
     drive(&mut f.app, key(KeyCode::Enter));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(crate::calendar::view::Dialog::NoteEvents(_))
+    ));
+    drive(&mut f.app, key(KeyCode::Char('l')));
+    drive(&mut f.app, key(KeyCode::Esc));
     let id = &f.app.calendar.data().resources[0].id;
     assert_eq!(
         crate::calendar::store::note_links(&f.app.storage).unwrap()[id].len(),
@@ -1085,6 +1091,250 @@ fn calendar_form_retains_invalid_input_and_renders_all_views_at_small_sizes() {
     drive(&mut f.app, key(KeyCode::Char('y')));
     let reference = crate::text_edit::TEST_CLIPBOARD.with(|c| c.borrow().clone().unwrap());
     assert!(reference.ends_with(&format!("@{tomorrow}]]")));
+}
+
+#[test]
+fn calendar_note_events_popup_manages_multiple_events_for_one_note() {
+    use crate::calendar::{store, view::Dialog};
+    let mut f = Fixture::new();
+    drive(&mut f.app, key(KeyCode::F(6)));
+    assert!(visible(&f.app, "calendar.manage_note_events"));
+    activate(&mut f.app, "calendar.manage_note_events");
+    assert_eq!(f.app.mode, ViewMode::Calendar);
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    for (width, height) in [(100, 40), (40, 12), (28, 8), (12, 4), (1, 1)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw_ui(frame, &mut f.app, EditFocus::Body))
+            .unwrap();
+    }
+
+    // Add first event from NoteEvents popup -> returns to NoteEvents.
+    drive(&mut f.app, key(KeyCode::Char('a')));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::Form(_))
+    ));
+    drive(
+        &mut f.app,
+        Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+    );
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    assert_eq!(f.app.calendar.data().resources.len(), 1);
+    let first_id = f.app.calendar.data().resources[0].id.clone();
+
+    // Add second event to the same note.
+    drive(&mut f.app, key(KeyCode::Char('a')));
+    drive(&mut f.app, Event::Paste("Milestone 2 - ".into()));
+    drive(
+        &mut f.app,
+        Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+    );
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    assert_eq!(f.app.calendar.data().resources.len(), 2);
+    let second_id = f.app.calendar.data().resources[1].id.clone();
+    let linked_ids =
+        store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source()).unwrap();
+    assert_eq!(linked_ids, vec![first_id.clone(), second_id.clone()]);
+
+    // Render populated NoteEvents dialog at normal and compact sizes.
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::draw_ui(frame, &mut f.app, EditFocus::Body))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert!(text.contains("Milestone 2"), "{text}");
+
+    // Edit selected event (Milestone 2), cancel once with Esc, then edit & save.
+    drive(&mut f.app, key(KeyCode::Char('e')));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::Form(_))
+    ));
+    drive(&mut f.app, key(KeyCode::Esc));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    drive(&mut f.app, key(KeyCode::Enter));
+    drive(&mut f.app, Event::Paste("Updated ".into()));
+    drive(
+        &mut f.app,
+        Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+    );
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    assert!(
+        f.app
+            .calendar
+            .data()
+            .resource(&second_id)
+            .unwrap()
+            .source
+            .contains("Updated Milestone 2")
+    );
+
+    // Delete selected event with confirm; cancel once, then confirm.
+    drive(&mut f.app, key(KeyCode::Char('d')));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::Delete { .. })
+    ));
+    drive(&mut f.app, key(KeyCode::Esc));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    assert_eq!(f.app.calendar.data().resources.len(), 2);
+
+    drive(&mut f.app, key(KeyCode::Char('d')));
+    drive(&mut f.app, key(KeyCode::Char('y')));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    assert_eq!(f.app.calendar.data().resources.len(), 1);
+    let linked_ids =
+        store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source()).unwrap();
+    assert_eq!(linked_ids, vec![first_id.clone()]);
+
+    // Unlink remaining event without deleting it from the calendar store.
+    drive(&mut f.app, key(KeyCode::Char('u')));
+    assert_eq!(f.app.calendar.data().resources.len(), 1);
+    let linked_ids =
+        store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source()).unwrap();
+    assert_eq!(linked_ids, Vec::<String>::new());
+
+    // Esc closes NoteEvents back to Calendar view.
+    drive(&mut f.app, key(KeyCode::Esc));
+    assert!(f.app.calendar_view.as_ref().unwrap().dialog.is_none());
+}
+
+#[test]
+fn calendar_note_events_handles_orphans_readonly_and_current_event_toggles() {
+    use crate::calendar::{ical::Draft, store, view::Dialog};
+    let mut f = Fixture::new();
+    let date: jiff::civil::Date = "2026-10-24".parse().unwrap();
+    f.app.open_calendar_at(Some(date)).unwrap();
+
+    let mut local_draft = Draft::new(date);
+    local_draft.title = "Team Sync".into();
+    let local_event = store::Resource::new(local_draft.build(None).unwrap(), None);
+    let local_id = local_event.id.clone();
+
+    let mut ro_draft = Draft::new(date);
+    ro_draft.title = "Holiday".into();
+    let ro_event = store::Resource::new(
+        ro_draft.build(None).unwrap(),
+        Some("https://readonly.example/cal/".into()),
+    );
+    let ro_id = ro_event.id.clone();
+
+    f.app
+        .calendar
+        .update(&f.app.storage, |data| {
+            data.resources.push(local_event);
+            data.resources.push(ro_event);
+            Ok(())
+        })
+        .unwrap();
+    let orphan_id = uuid::Uuid::new_v4().to_string();
+    store::set_note_link(&f.app.storage, "selected.md", &ro_id, true).unwrap();
+    store::set_note_link(&f.app.storage, "selected.md", &orphan_id, true).unwrap();
+    f.app.notes_revision += 1;
+    drive(&mut f.app, key(KeyCode::Null));
+    drive(&mut f.app, key(KeyCode::Null));
+    let mut view = f.app.calendar_view.take().unwrap();
+    view.select_resource(&mut f.app, &local_id);
+    f.app.calendar_view = Some(view);
+
+    // Open `a` popup -> filter to selected.md -> opens NoteEvents with current event context.
+    drive(&mut f.app, key(KeyCode::Char('a')));
+    drive(&mut f.app, Event::Paste("selected".into()));
+    drive(&mut f.app, key(KeyCode::Enter));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+
+    // Toggle link on current calendar event with `l`.
+    drive(&mut f.app, key(KeyCode::Char('l')));
+    assert!(
+        store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source())
+            .unwrap()
+            .contains(&local_id)
+    );
+    drive(&mut f.app, key(KeyCode::Char('l')));
+    assert!(
+        !store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source())
+            .unwrap()
+            .contains(&local_id)
+    );
+
+    // First item is read-only Holiday: edit and delete fail safely, unlink succeeds.
+    drive(&mut f.app, key(KeyCode::Home));
+    drive(&mut f.app, key(KeyCode::Char('e')));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    assert!(
+        f.app
+            .calendar_view
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("read-only")
+    );
+    drive(&mut f.app, key(KeyCode::Char('d')));
+    assert!(matches!(
+        f.app.calendar_view.as_ref().unwrap().dialog,
+        Some(Dialog::NoteEvents(_))
+    ));
+    drive(&mut f.app, key(KeyCode::Char('u')));
+    assert!(
+        !store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source())
+            .unwrap()
+            .contains(&ro_id)
+    );
+    assert!(f.app.calendar.data().resource(&ro_id).is_ok());
+
+    // Remaining item is orphan_id: edit errors, delete cleans up the orphan link.
+    drive(&mut f.app, key(KeyCode::Char('e')));
+    assert!(
+        f.app
+            .calendar_view
+            .as_ref()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("no longer exists")
+    );
+    drive(&mut f.app, key(KeyCode::Char('d')));
+    assert_eq!(
+        store::note_link_ids(f.app.storage.load_document("selected.md").unwrap().source()).unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 #[test]

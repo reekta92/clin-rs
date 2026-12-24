@@ -191,6 +191,19 @@ const REGISTRY: &[(&str, Coverage)] = &[
     ("bases.undo", Excluded(UNDO)),
     ("calendar.export", Command(&["calendar export"], "")),
     ("calendar.import", Command(&["calendar import"], "")),
+    (
+        "calendar.manage_note_events",
+        Command(
+            &[
+                "calendar events create",
+                "calendar events update",
+                "calendar events delete",
+                "calendar links add",
+                "calendar links remove",
+            ],
+            "",
+        ),
+    ),
     ("calendar.new", Command(&["calendar events create"], "")),
     ("calendar.open", Excluded(SESSION)),
     (
