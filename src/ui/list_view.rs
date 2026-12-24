@@ -2477,11 +2477,21 @@ mod tests {
             "folder/test.docx",
             "folder/test.xlsx",
             "folder/test.pptx",
+            "folder/test.trelby",
+            "folder/test.pdf",
+            "folder/test.svg",
+            "folder/test.mp3",
+            "folder/test.mp4",
+            "folder/test.zip",
+            "folder/test.rs",
+            "folder/test.json",
+            "folder/test.ttf",
             "folder/test.bin",
         ];
         let labels = [
             "MD", "TXT", "D", "C", "BASE", "CX", "PNG", "JPEG", "GIF", "WEBP", "JPEG", "ODT",
-            "ODS", "ODP", "ODG", "DOCX", "XLSX", "PPTX", "?",
+            "ODS", "ODP", "ODG", "DOCX", "XLSX", "PPTX", "DOC", "DOC", "IMG", "AUD", "VID", "ARC",
+            "CODE", "DATA", "FONT", "?",
         ];
         app.notes = ids
             .iter()
@@ -2538,6 +2548,15 @@ mod tests {
                 icons::WORD,
                 icons::SPREADSHEET,
                 icons::PRESENTATION,
+                icons::DOCUMENT,
+                icons::DOCUMENT,
+                icons::IMAGE,
+                icons::AUDIO,
+                icons::VIDEO,
+                icons::ARCHIVE,
+                icons::CODE,
+                icons::DATA,
+                icons::TEXT,
                 icons::UNKNOWN,
             ]
             .map(|icon| icon.get(mode));
