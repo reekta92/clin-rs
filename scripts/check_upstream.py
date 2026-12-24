@@ -12,7 +12,7 @@ import tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TESTS = {'pinstar': 'pinstar_plugin_e2e', 'graf-rs': 'graf_plugin_e2e',
+TESTS = {'clin-core': 'shared_vault', 'pinstar': 'pinstar_plugin_e2e', 'graf-rs': 'graf_plugin_e2e',
          'draw-rs': 'draw_plugin_e2e'}
 
 
@@ -20,7 +20,7 @@ def check(library):
     library = library.resolve(strict=True)
     package = tomllib.loads((library / 'Cargo.toml').read_text()).get('package', {}).get('name')
     if package not in TESTS:
-        raise ValueError('Expected a pinstar, graf-rs, or draw-rs package')
+        raise ValueError('Expected a clin-core, pinstar, graf-rs, or draw-rs package')
     revision = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
     archive = subprocess.check_output(['git', '-C', str(ROOT), 'archive', '--format=tar', revision])
     env = {**os.environ, 'CARGO_TARGET_DIR': os.environ.get('CARGO_TARGET_DIR', str(ROOT / 'target'))}

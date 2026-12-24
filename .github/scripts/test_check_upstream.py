@@ -9,7 +9,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/check_upstream.py'
-TESTS = {'pinstar': 'pinstar_plugin_e2e', 'graf-rs': 'graf_plugin_e2e',
+TESTS = {'clin-core': 'shared_vault', 'pinstar': 'pinstar_plugin_e2e', 'graf-rs': 'graf_plugin_e2e',
          'draw-rs': 'draw_plugin_e2e'}
 
 
@@ -114,7 +114,7 @@ class UpstreamCheckTests(unittest.TestCase):
         (self.candidate / 'Cargo.toml').write_text('[package]\nname = "unrelated"\nversion = "1.0.0"\n')
         result = self.check()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Expected a pinstar, graf-rs, or draw-rs package', result.stderr)
+        self.assertIn('Expected a clin-core, pinstar, graf-rs, or draw-rs package', result.stderr)
 
 
 if __name__ == '__main__':
