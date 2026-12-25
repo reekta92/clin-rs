@@ -2,6 +2,11 @@
 
 All notable changes to clin are documented in this file.
 
+## [1.0.2] - 2026-12-25
+
+### Added
+
+- Wire pinstar 1.1.8 copy, paste, and duplicate
 ## [1.0.1] - 2026-12-24
 
 ### Added
@@ -13,6 +18,10 @@ All notable changes to clin are documented in this file.
 
 - Move test modules to file ends and drop redundant homepage (#339)
 - Prevent VS16/ZWJ emoji row drift and highlight misalignment (#336)
+
+### Release
+
+- V1.0.1
 ## [1.0.0] - 2026-12-23
 
 ### Added
