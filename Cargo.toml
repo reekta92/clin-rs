@@ -95,7 +95,7 @@ assets = [
 ]
 
 [dependencies]
-clin-core = { version = "0.1.0", git = "https://github.com/reekta92/clin-core", rev = "76704fdca976f051f8157327710714e47b13981c" }
+clin-core = { version = "0.1.0", git = "https://github.com/reekta92/clin-core", rev = "7f263b9eb861861e160d40304dcf647097dffc8d" }
 draw = { package = "draw-rs", version = "0.1.5" }
 anyhow = "1.0"
 base64 = "0.23"
