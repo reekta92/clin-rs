@@ -126,8 +126,9 @@ where
                 }
                 app.write_draft();
                 app.editor.autosave_status = crate::editor::AutosaveStatus::Unsaved;
-                app.editor.autosave_timer =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                app.editor.autosave_timer = Some(clin_core::storage::editing::idle_deadline(
+                    std::time::Instant::now(),
+                ));
                 dirty = true;
             }
             if app.mode != ViewMode::Edit || app.should_quit {

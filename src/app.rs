@@ -1494,13 +1494,7 @@ impl App {
                 if let Some(timer) = self.editor.autosave_timer
                     && now >= timer
                 {
-                    if self.autosave().is_ok() {
-                        self.editor.autosave_status = crate::editor::AutosaveStatus::RecentlySaved;
-                        self.editor.last_saved_time = Some(std::time::Instant::now());
-                        self.editor.autosave_timer = None;
-                    } else {
-                        self.editor.autosave_timer = Some(now + std::time::Duration::from_secs(5));
-                    }
+                    let _ = self.autosave();
                     dirty = true;
                 }
             }
@@ -1580,6 +1574,7 @@ impl App {
         let has_editor = self.editor.editing_id.is_some()
             || self.editor.public_document.is_some()
             || self.editor.template_edit_path.is_some();
+        self.editor.autosave_timer = None;
         let result = self.autosave_inner();
         if let Err(error) = &result {
             self.set_temporary_status(error);
@@ -1591,7 +1586,10 @@ impl App {
                 self.editor.autosave_timer = None;
             } else {
                 self.editor.autosave_status = AutosaveStatus::Unsaved;
-                self.editor.autosave_timer = Some(Instant::now() + Duration::from_secs(5));
+                if self.editor.public_document.is_some() || self.editor.template_edit_path.is_some()
+                {
+                    self.editor.autosave_timer = Some(Instant::now() + Duration::from_secs(5));
+                }
             }
         }
         result
@@ -1694,14 +1692,23 @@ impl App {
             let baseline = self
                 .editor
                 .note_baseline
-                .as_ref()
+                .clone()
                 .ok_or_else(|| anyhow::anyhow!("missing note baseline"))?;
             anyhow::ensure!(
                 id == baseline.id(),
                 "note identity changed; reload before saving"
             );
-            let saved = self.storage.save_prepared_note(baseline, &title, &source)?;
-            Ok((baseline.clone(), saved))
+            let saved = if baseline.exists() && clin_core::notes::is_note(baseline.id()) {
+                let publication = self.storage.publish_edit(&baseline, &source)?;
+                if publication.reconciled {
+                    self.set_temporary_status("Note saved after retrying directory sync.");
+                }
+                publication.snapshot
+            } else {
+                self.storage
+                    .save_prepared_note(&baseline, &title, &source)?
+            };
+            Ok((baseline, saved))
         })();
         match prepared {
             Ok((baseline, snapshot)) => {
@@ -1720,6 +1727,10 @@ impl App {
                 Ok(())
             }
             Err(e) => {
+                self.editor.autosave_timer = clin_core::storage::editing::retry_deadline(
+                    Instant::now(),
+                    clin_core::operation::error_code(&e),
+                );
                 let text = format!("Autosave failed for '{id}': {e}");
                 self.set_temporary_status(&text);
                 self.messages

@@ -2274,6 +2274,7 @@ mod tests {
                 .iter()
                 .map(|note| crate::popups::SearchNoteHit {
                     note_id: note.id.clone().into(),
+                    revision: String::new(),
                     match_count: 1,
                     lines: vec![],
                     truncated: false,
@@ -2580,6 +2581,7 @@ mod tests {
                     .iter()
                     .map(|id| SearchNoteHit {
                         note_id: (*id).into(),
+                        revision: String::new(),
                         match_count: 1,
                         lines: vec![SearchLineHit {
                             line_number: 7,

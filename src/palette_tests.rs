@@ -2161,6 +2161,31 @@ fn palette_navigation_saves_dirty_edit_public_and_template_owners() {
 }
 
 #[test]
+fn ordinary_autosave_retries_busy_but_stops_on_conflict() {
+    let mut f = Fixture::new();
+    f.enter(ViewMode::Edit);
+    f.app.editor.body.insert_str("mine ");
+    let storage = f.app.storage.clone();
+    let writer = storage.saved_data_writer().unwrap();
+    assert!(f.app.autosave().is_err());
+    assert!(f.app.editor.autosave_timer.is_some());
+    drop(writer);
+    fs::write(storage.note_path("editing.md"), "another writer").unwrap();
+    f.app.editor.autosave_timer = Some(std::time::Instant::now());
+    assert!(f.app.tick_autosave());
+    assert_eq!(
+        f.app.editor.autosave_status,
+        crate::editor::AutosaveStatus::Unsaved
+    );
+    assert!(f.app.editor.autosave_timer.is_none());
+    assert!(f.app.editor.body.text().contains("mine"));
+    assert_eq!(
+        storage.load_document("editing.md").unwrap().source(),
+        "another writer"
+    );
+}
+
+#[test]
 fn palette_save_failure_keeps_editor_draft_and_suspended_return_routes() {
     let mut f = Fixture::new();
     f.enter(ViewMode::Edit);
