@@ -536,7 +536,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 [[package]]
 name = "clin-core"
 version = "0.1.0"
-source = "git+https://github.com/reekta92/clin-core?rev=7f263b9eb861861e160d40304dcf647097dffc8d#7f263b9eb861861e160d40304dcf647097dffc8d"
+source = "git+https://github.com/reekta92/clin-core?rev=a74d8f67085a98e01e0d947e84ee2ad073273efa#a74d8f67085a98e01e0d947e84ee2ad073273efa"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

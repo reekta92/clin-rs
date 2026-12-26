@@ -981,6 +981,25 @@ fn calendar_note_links_are_guarded_idempotent_setters_and_can_remove_orphans() {
     let note = vault.root.join("note.md");
     fs::write(&note, original).unwrap();
     let initial = vault.json(&["notes", "get", "note.md"]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("note.md", vault.root.join("alias.md")).unwrap();
+        error(
+            vault.run(&[
+                "--json",
+                "calendar",
+                "links",
+                "add",
+                id,
+                "alias.md",
+                "--if-match",
+                initial["revision"].as_str().unwrap(),
+            ]),
+            6,
+            "unsupported",
+        );
+        assert_eq!(fs::read_to_string(&note).unwrap(), original);
+    }
     let linked = vault.json(&[
         "calendar",
         "links",

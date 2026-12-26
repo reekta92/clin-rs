@@ -43,7 +43,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     };
 
   cargoLock = {
-    outputHashes."clin-core-0.1.0" = "sha256-w3YO//8X6gAJyz+HyLr3zahJDLx05XmVuEz/lRBRNcI=";
+    outputHashes."clin-core-0.1.0" = "sha256-lSV2CZ5f5OmDVBRtH80BrZnm0H1Re8dKMDBv4RF15J4=";
     # Read filtered sources at their origin so fresh evaluation needs no store copy.
     lockFile = (finalAttrs.src.origSrc or finalAttrs.src) + "/Cargo.lock";
   };
