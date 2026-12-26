@@ -32,7 +32,7 @@ fn fixture() -> (crate::config::ConfigTestGuard, tempfile::TempDir, App) {
 }
 
 #[test]
-fn save_failure_remains_unsaved_retryable_and_blocks_quit_and_view_switch() {
+fn conflict_stops_idle_retry_and_blocks_quit_and_view_switch() {
     let (_guard, _root, mut app) = fixture();
     let id = app.editor.editing_id.clone().unwrap();
     let path = app.storage.notes_dir.join(&id);
@@ -44,7 +44,8 @@ fn save_failure_remains_unsaved_retryable_and_blocks_quit_and_view_switch() {
         app.editor.autosave_status,
         crate::editor::AutosaveStatus::Unsaved
     );
-    assert!(app.editor.autosave_timer.is_some());
+    assert!(app.editor.autosave_timer.is_none());
+    assert!(!app.tick_autosave());
     assert!(app.editor.last_saved_time.is_none());
     for quit in [true, false] {
         app.should_quit = quit;
