@@ -43,7 +43,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
     };
 
   cargoLock = {
-    outputHashes."clin-core-0.1.0" = "sha256-lSV2CZ5f5OmDVBRtH80BrZnm0H1Re8dKMDBv4RF15J4=";
+    outputHashes = {
+      "clin-core-0.1.0" = "sha256-kiG4UmCl4mTKrvUfR897pHoKBy2/NnOSQq8bxBmtwhA=";
+      "draw-rs-0.1.5" = "sha256-GiwsT+9Lxj3O8gFritaI6zLPAo2/f9tfvUKiQjU35x8=";
+      "graf-engine-0.1.0" = "sha256-78eST22qCcx59cErDjlpbI1Xxm9YyH1t3oHxZmmLMTw=";
+      "pinstar-1.1.8" = "sha256-4AOIXZLVDRq0o5TgcWEEvkYN7O9FHZ6Xa/8G05PvJ4k=";
+    };
     # Read filtered sources at their origin so fresh evaluation needs no store copy.
     lockFile = (finalAttrs.src.origSrc or finalAttrs.src) + "/Cargo.lock";
   };

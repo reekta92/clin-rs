@@ -95,8 +95,8 @@ assets = [
 ]
 
 [dependencies]
-clin-core = { version = "0.1.0", git = "https://github.com/reekta92/clin-core", rev = "a74d8f67085a98e01e0d947e84ee2ad073273efa" }
-draw = { package = "draw-rs", version = "0.1.5" }
+clin-core = { version = "0.1.0", git = "https://github.com/reekta92/clin-core", rev = "8c24e170dceff9240abd6436c9d3167df33bed76" }
+draw = { package = "draw-rs", git = "https://github.com/reekta92/draw-rs", rev = "527b0f6309932a386372d2c93bd343a3e3d2faa6", version = "0.1.5" }
 anyhow = "1.0"
 base64 = "0.23"
 arboard = "3.6.1"
@@ -112,8 +112,8 @@ reqwest = { version = "0.12.28", default-features = false, features = ["rustls-t
 tokio = { version = "1", features = ["rt", "net", "time"] }
 rand = "0.10"
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
-graf = { package = "graf-rs", version = "1.1.4" }
-pinstar = { version = "1.1.7", default-features = false, features = ["images", "mermaid-preview"] }
+graf = { package = "graf-rs", git = "https://github.com/reekta92/graf", rev = "8cf211b29b03982d68564405a3f9ee2b056f91c0", version = "1.1.4" }
+pinstar = { version = "1.1.7", git = "https://github.com/reekta92/pinstar", rev = "8174dc5bd6725100e45429ca5e9e8cfe915b8b71", default-features = false, features = ["images", "mermaid-preview"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 # Keep existing imports while using YAML Organization's maintained backend.

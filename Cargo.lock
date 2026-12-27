@@ -536,7 +536,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 [[package]]
 name = "clin-core"
 version = "0.1.0"
-source = "git+https://github.com/reekta92/clin-core?rev=a74d8f67085a98e01e0d947e84ee2ad073273efa#a74d8f67085a98e01e0d947e84ee2ad073273efa"
+source = "git+https://github.com/reekta92/clin-core?rev=8c24e170dceff9240abd6436c9d3167df33bed76#8c24e170dceff9240abd6436c9d3167df33bed76"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1014,13 +1014,24 @@ dependencies = [
 [[package]]
 name = "draw-rs"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a48c87c3bb1da2866c41d7ed1dc3e9f95f5ac0266a456488ac4b3692f9e2f56b"
+source = "git+https://github.com/reekta92/draw-rs?rev=527b0f6309932a386372d2c93bd343a3e3d2faa6#527b0f6309932a386372d2c93bd343a3e3d2faa6"
 dependencies = [
  "anyhow",
  "crossterm",
+ "draw-rs-engine",
  "ratatui",
  "ratatui-textarea",
+ "serde",
+ "serde_json",
+ "unicode-width",
+ "uuid",
+]
+
+[[package]]
+name = "draw-rs-engine"
+version = "0.1.0"
+source = "git+https://github.com/reekta92/draw-rs?rev=527b0f6309932a386372d2c93bd343a3e3d2faa6#527b0f6309932a386372d2c93bd343a3e3d2faa6"
+dependencies = [
  "serde",
  "serde_json",
  "unicode-width",
@@ -1426,10 +1437,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "graf-engine"
+version = "0.1.0"
+source = "git+https://github.com/reekta92/graf?rev=8cf211b29b03982d68564405a3f9ee2b056f91c0#8cf211b29b03982d68564405a3f9ee2b056f91c0"
+dependencies = [
+ "anyhow",
+ "fdg-sim",
+ "serde",
+]
+
+[[package]]
 name = "graf-rs"
 version = "1.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "528d291e308d28bf24e38e694238f7cf90fce6061c3b1f4b0eed907b6759c8ba"
+source = "git+https://github.com/reekta92/graf?rev=8cf211b29b03982d68564405a3f9ee2b056f91c0#8cf211b29b03982d68564405a3f9ee2b056f91c0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1437,6 +1457,7 @@ dependencies = [
  "directories",
  "fdg-sim",
  "glob",
+ "graf-engine",
  "jiff 0.2.46",
  "parking_lot",
  "percent-encoding",
@@ -2996,9 +3017,8 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinstar"
-version = "1.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c4f4f963e7e260b72c9e738f91d73e7dd7aad999843238780d06b91b3e95132"
+version = "1.1.8"
+source = "git+https://github.com/reekta92/pinstar?rev=8174dc5bd6725100e45429ca5e9e8cfe915b8b71#8174dc5bd6725100e45429ca5e9e8cfe915b8b71"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -3006,6 +3026,7 @@ dependencies = [
  "image",
  "lru 0.19.2",
  "merman-core-clin",
+ "pinstar-engine",
  "ratatui",
  "ratatui-image",
  "ratatui-textarea",
@@ -3015,6 +3036,16 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "yaml-rust2",
+]
+
+[[package]]
+name = "pinstar-engine"
+version = "0.1.0"
+source = "git+https://github.com/reekta92/pinstar?rev=8174dc5bd6725100e45429ca5e9e8cfe915b8b71#8174dc5bd6725100e45429ca5e9e8cfe915b8b71"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
