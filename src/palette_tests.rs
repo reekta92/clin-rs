@@ -3578,6 +3578,24 @@ fn creating_a_replacement_canvas_keeps_the_original_editor_return_route() {
 }
 
 #[test]
+fn explicit_open_never_passes_visual_documents_to_note_autosave() {
+    for (id, mode) in [
+        ("board.base", ViewMode::Bases),
+        ("map.canvas", ViewMode::Canvas),
+        ("art.draw", ViewMode::Draw),
+    ] {
+        let mut f = Fixture::new();
+        let path = f.app.storage.note_path(id);
+        let before = fs::read(&path).unwrap();
+        f.app.load_and_open_note(id, None);
+        assert_eq!(f.app.mode, mode);
+        assert!(f.app.editor.editing_id.is_none());
+        f.app.autosave().unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}
+
+#[test]
 fn canvas_opens_requested_file_and_preserves_the_returning_editor() {
     let mut f = Fixture::new();
     f.enter(ViewMode::Edit);

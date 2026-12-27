@@ -76,7 +76,7 @@ fn execute(cli: Cli) -> Result<()> {
         };
         let mut app = crate::session::bootstrap_app(None, cli.setup)?;
         if let Some(path) = open {
-            app.storage.load_document(&path)?;
+            app.storage.load_direct_document(&path)?;
             app.load_and_open_note(&path, None);
         }
         return run_tui_session(&mut app);

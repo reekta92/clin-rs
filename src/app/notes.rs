@@ -518,6 +518,18 @@ impl App {
     }
 
     pub fn load_and_open_note(&mut self, note_id: &str, line_number: Option<usize>) {
+        // Note autosave would prepend Markdown frontmatter to native documents.
+        if !clin_core::notes::is_note(note_id) {
+            if note_id.ends_with(".base")
+                || note_id.ends_with(".canvas")
+                || note_id.ends_with(".draw")
+            {
+                self.open_note_at_line(note_id, line_number);
+            } else {
+                self.set_temporary_status_static("Not a note or supported visual document.");
+            }
+            return;
+        }
         if !self.prepare_editor_transition() {
             return;
         }

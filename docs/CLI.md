@@ -6,7 +6,11 @@ See [Canvas commands](CLI_CANVAS.md), [drawing commands](CLI_DRAW.md),
 [trash commands](CLI_TRASH.md), and the exhaustive [action coverage](CLI_ACTION_COVERAGE.md)
 for saved-data equivalents and explicit session-only exclusions.
 
-Run `clin` or `clin tui` to launch the TUI. Saved note commands execute and exit without initializing terminal state, loading the application UI, or reading stdin unless `--stdin` is supplied.
+Run `clin` or `clin tui` to launch the TUI. Use `clin tui --open boards/Plan.canvas`
+to open a direct, public vault path. Native `.base`, `.canvas` and `.draw` files
+open in their own views, never in the Markdown editor. Saved note commands execute
+and exit without initializing terminal state, loading the application UI, or reading
+stdin unless `--stdin` is supplied.
 
 ## Targets and configuration
 
