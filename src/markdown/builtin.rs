@@ -1878,13 +1878,10 @@ pub(crate) fn syntect_style_to_ratatui(s: syntect::highlighting::Style) -> ratat
 /// Strip scheme, userinfo, and optional leading `www.` from an HTTP(S) URL.
 /// Returns `None` for non-HTTP(S) or empty authority.
 fn compact_http_host(url: &str) -> Option<&str> {
-    let rest = if url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://") {
-        &url[7..]
-    } else if url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://") {
-        &url[8..]
-    } else {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
-    };
+    }
     if rest.is_empty() {
         return None;
     }
@@ -2908,6 +2905,17 @@ mod tests {
         // Labeled HTTP(S) link shows compact host, not truncated URL
         assert!(joined.contains("example.com"), "compact host shown");
         assert!(!joined.contains("/resource"), "no full URL suffix");
+    }
+
+    #[test]
+    fn relative_links_with_multibyte_scheme_boundaries_show_only_the_label() {
+        let theme = MarkdownTheme::from_app_theme(&AppThemeColors::default());
+        let opts = mk_opts(crate::config::IconMode::None);
+        let cancel = AtomicBool::new(false);
+        for link in ["[x](1234567د)", "[x](123456د)"] {
+            let layout = render_layout(link, 80, &theme, &opts, &cancel).unwrap();
+            assert_eq!(line_text(&layout.document.lines()[0]).trim(), "x");
+        }
     }
 
     #[test]
