@@ -4915,6 +4915,57 @@ fn search_reuses_tui_filters_and_explicit_matching_modes_without_writes() {
 }
 
 #[test]
+fn search_skips_configured_excluded_notes_and_folders() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.root.join("archive/sub")).unwrap();
+    fs::write(
+        vault.root.join("keep.md"),
+        "---\ntitle: Keep\n---\nneedle\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("archive/old.md"),
+        "---\ntitle: Old\n---\nneedle\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("archive/sub/deep.md"),
+        "---\ntitle: Deep\n---\nneedle\n",
+    )
+    .unwrap();
+    fs::write(
+        vault.root.join("archive-notes.md"),
+        "---\ntitle: Archive Notes\n---\nneedle\n",
+    )
+    .unwrap();
+    fs::write(
+        &vault.config,
+        "[features]\ngoals = false\n[search]\nexclude = [\"./archive/\"]\n",
+    )
+    .unwrap();
+
+    let body = vault.json(&["search", "--body", "NEEDLE"]);
+    assert_eq!(body["total"], 2);
+    let paths: Vec<&str> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["archive-notes.md", "keep.md"]);
+
+    let titles = vault.json(&["search", "md"]);
+    assert_eq!(titles["total"], 2);
+    let paths: Vec<&str> = titles["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["archive-notes.md", "keep.md"]);
+}
+
+#[test]
 fn search_reports_read_errors_and_truncation_as_partial_results() {
     let vault = Vault::new();
     fs::write(vault.root.join("bad.md"), [0xff]).unwrap();

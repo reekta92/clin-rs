@@ -80,9 +80,21 @@ mod tests {
         assert_eq!(parsed.graf, default.graf);
         assert_eq!(parsed.goals, default.goals);
         assert_eq!(parsed.image, default.image);
+        assert_eq!(parsed.search, default.search);
 
         assert_eq!(parsed.statusline, default.statusline);
         assert_eq!(parsed.features, default.features);
+    }
+
+    #[test]
+    fn note_search_exclude_roundtrips() {
+        use crate::config::ClinConfig;
+        let mut config = ClinConfig::default();
+        config.search.exclude = vec!["archive".to_string(), "notes/old.md".to_string()];
+        let content = toml::to_string_pretty(&config).unwrap();
+        assert!(content.contains("[search]"));
+        let parsed: ClinConfig = toml::from_str(&content).unwrap();
+        assert_eq!(parsed.search.exclude, config.search.exclude);
     }
 
     #[test]

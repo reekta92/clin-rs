@@ -265,7 +265,10 @@ pub(super) fn search(context: &CommandContext, args: SearchArgs) -> Result<Outpu
     let mut total = 0usize;
     let mut line_count = 0usize;
     let mut truncated = false;
-    for entry in scan.files.into_iter().filter(|entry| is_note(&entry.id)) {
+    for entry in scan.files.into_iter().filter(|entry| {
+        is_note(&entry.id)
+            && !crate::search::is_excluded_from_search(&entry.id, &context.config.search.exclude)
+    }) {
         let loaded = storage
             .load_document(&entry.id)
             .and_then(|snapshot| info(&snapshot).map(|note| (snapshot, note)));

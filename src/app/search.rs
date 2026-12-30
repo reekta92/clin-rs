@@ -161,9 +161,13 @@ impl App {
                 Vec::new()
             } else {
                 self.refresh_subnotes_view_cache();
+                let excluded = &self.config.search.exclude;
                 self.subnotes_view_cache
                     .iter()
-                    .filter(|(parent_id, _)| self.config.features.file_view_enabled(parent_id))
+                    .filter(|(parent_id, _)| {
+                        self.config.features.file_view_enabled(parent_id)
+                            && !crate::search::is_excluded_from_search(parent_id, excluded)
+                    })
                     .flat_map(|(parent_id, subs)| {
                         let parent_title = self
                             .visible_notes()
@@ -237,6 +241,9 @@ impl App {
             crate::search::TextMatcher::new(&title_query, crate::search::MatchMode::Literal);
         for (_, note) in self.visible_notes() {
             if !parsed.matches_filters(&note.folder, &note.tags, note.pinned) {
+                continue;
+            }
+            if crate::search::is_excluded_from_search(&note.id, &self.config.search.exclude) {
                 continue;
             }
             let matched_title =
@@ -734,6 +741,73 @@ mod tests {
             assert_eq!(popup.total_grep_rows(), 1);
             assert_eq!(popup.grep_selected, 0);
         }
+    }
+
+    #[test]
+    fn update_search_hides_excluded_notes_and_folders() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut storage = make_test_storage(tmp.path());
+        for (id, title) in [
+            ("keep.md", "Keep"),
+            ("archive/old.md", "Old"),
+            ("archive/sub/deep.md", "Deep"),
+            ("archive-notes.md", "Archive Notes"),
+        ] {
+            storage
+                .save_note(
+                    id,
+                    &crate::storage::Note {
+                        baseline: None,
+                        title: title.to_string(),
+                        content: "needle\n".to_string(),
+                        updated_at: 1000,
+                        tags: vec![],
+                    },
+                )
+                .unwrap();
+        }
+        let mut app = crate::app::App::new(storage).unwrap();
+        app.config.search.exclude = vec![" ./archive/ ".to_string()];
+        app.begin_search();
+        if let Some(crate::popups::ActivePopup::Search(popup)) = &mut app.popups.active {
+            popup.input.insert_str("keep");
+        }
+        app.update_search();
+        let Some(crate::popups::ActivePopup::Search(popup)) = &app.popups.active else {
+            panic!("search popup missing");
+        };
+        let mut ids: Vec<String> = popup
+            .title_result_ids
+            .iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec!["keep.md".to_string()]);
+
+        if let Some(crate::popups::ActivePopup::Search(popup)) = &mut app.popups.active {
+            popup.input = ratatui_textarea::TextArea::default();
+            popup.input.insert_str("g:needle");
+        }
+        app.update_search();
+        let request = app
+            .unsent_search_request
+            .as_ref()
+            .expect("grep query queues a search request");
+        let mut candidates: Vec<String> = request
+            .candidate_ids
+            .iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        candidates.sort();
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        assert!(
+            candidates.iter().any(|id| id == "keep.md"),
+            "{candidates:?}"
+        );
+        assert!(
+            !candidates.iter().any(|id| id.starts_with("archive/")),
+            "{candidates:?}"
+        );
     }
 
     #[test]
