@@ -2,11 +2,29 @@
 
 All notable changes to clin are documented in this file.
 
+## [1.0.3] - 2026-12-30
+
+### Added
+
+- Allow excluding notes and folders from search (#346)
+
+### Fixed
+
+- Avoid splitting UTF-8 in link previews (#344)
+
+### Build
+
+- Bump uuid from 1.29.3 to 1.30.0 (#340)
+- Bump tokio from 1.54.2 to 1.55.0 (#342)
 ## [1.0.2] - 2026-12-25
 
 ### Added
 
 - Wire pinstar 1.1.8 copy, paste, and duplicate
+
+### Release
+
+- V1.0.2
 ## [1.0.1] - 2026-12-24
 
 ### Added
