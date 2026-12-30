@@ -1,6 +1,6 @@
 # Maintainer: reekta92 mdag.92988@protonmail.com
 pkgname=clin-rs-bin
-pkgver=1.0.2
+pkgver=1.0.3
 pkgrel=1
 pkgdesc="Feature-packed terminal note management app"
 url="https://github.com/reekta92/clin-rs"
@@ -9,8 +9,8 @@ arch=("x86_64")
 provides=("clin-rs" "clin")
 conflicts=("clin-rs")
 depends=("gcc-libs")
-source=("https://github.com/reekta92/clin-rs/releases/download/v1.0.2/clin-rs-x86_64-unknown-linux-gnu.tar.xz")
-sha256sums=("7932bae4a5162a640130aaab24a11c5751e2559bbf1d1c54636347df85b0faf8")
+source=("https://github.com/reekta92/clin-rs/releases/download/v1.0.3/clin-rs-x86_64-unknown-linux-gnu.tar.xz")
+sha256sums=("eb96d54c83df04912499fe92e5c45b93c600cf757de725c3e07198cf84a69519")
 
 package() {
     install -Dm755 "clin" -t "$pkgdir/usr/bin"
