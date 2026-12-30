@@ -424,9 +424,23 @@ impl ClinConfig {
 
         let mut graf_addons = toml::value::Table::new();
         if let Some(root) = value.as_table_mut() {
-            if let Some(v) = root.remove("search") {
-                graf_addons.insert("search".to_string(), v);
-                changed = true;
+            // Legacy graf.toml keys at top level moved into [graf]. Top-level
+            // [search] now also holds note-search options (exclude), so only
+            // the legacy graph-layout keys move and the rest stay in place.
+            if let Some(search) = root.get_mut("search").and_then(|s| s.as_table_mut()) {
+                let mut legacy = toml::value::Table::new();
+                for key in ["max_results", "max_visible"] {
+                    if let Some(v) = search.remove(key) {
+                        legacy.insert(key.to_string(), v);
+                        changed = true;
+                    }
+                }
+                if !legacy.is_empty() {
+                    graf_addons.insert("search".to_string(), toml::Value::Table(legacy));
+                }
+                if search.is_empty() {
+                    root.remove("search");
+                }
             }
             if let Some(v) = root.remove("graph_preview_enabled") {
                 graf_addons.insert("preview_enabled".to_string(), v);
@@ -784,6 +798,7 @@ impl ClinConfig {
                 .to_ascii_lowercase();
         }
         self.list.file_extensions.retain(|ext| !ext.is_empty());
+        self.search.exclude.retain(|entry| !entry.trim().is_empty());
         let secs = &mut self.list.sections;
         let mut seen = std::collections::HashSet::new();
         secs.retain(|s| seen.insert(*s));
@@ -1052,6 +1067,32 @@ unknown_field = "ignore me"
                     .contains("show_all_files")
             );
         }
+    }
+
+    #[test]
+    fn note_search_exclude_survives_load_and_legacy_graf_search_keys_migrate() {
+        let _lock = ConfigTestGuard::lock();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[search]\nexclude = ['archive', 'notes/old.md']\nmax_results = 7\n",
+        )
+        .unwrap();
+        set_config_path_override(path.clone());
+
+        let (config, _warnings) = ClinConfig::load();
+        let config = config.unwrap();
+        assert_eq!(
+            config.search.exclude,
+            vec!["archive".to_string(), "notes/old.md".to_string()]
+        );
+        assert_eq!(config.graf.search.max_results, 7);
+        assert_eq!(config.graf.search.max_visible, 10);
+
+        let reloaded = ClinConfig::load().0.unwrap();
+        assert_eq!(reloaded.search.exclude, config.search.exclude);
+        assert_eq!(reloaded.graf.search.max_results, 7);
     }
 
     #[test]

@@ -290,6 +290,15 @@ impl Default for SearchConfig {
     }
 }
 
+/// Note search options (`[search]`). `exclude` lists vault-relative note or
+/// folder paths hidden from the search popup and `clin search`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct NoteSearchConfig {
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ImageConfig {
@@ -761,6 +770,8 @@ pub struct ClinConfig {
     pub calendar: CalendarConfig,
     pub image: ImageConfig,
     #[serde(default)]
+    pub search: NoteSearchConfig,
+    #[serde(default)]
     pub statusline: StatuslineConfig,
     #[serde(default)]
     pub features: FeaturesConfig,
@@ -781,6 +792,7 @@ impl PartialEq for ClinConfig {
             && self.goals == other.goals
             && self.calendar == other.calendar
             && self.image == other.image
+            && self.search == other.search
             && self.statusline == other.statusline
             && self.features == other.features
             && self.accent_hint_migrated == other.accent_hint_migrated

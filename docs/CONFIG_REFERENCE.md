@@ -411,6 +411,21 @@ preview_rows = 8
 attachments_subdir = "attachments"
 ```
 
+### `[search]`
+
+Note search options. Exclusions apply to the `/` search popup (title, body and subnotes results) and to `clin search`.
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `exclude` | `Vec<String>` | `[]` | Vault-relative note or folder paths hidden from note search |
+
+An entry hides the note whose vault path equals it, and a folder entry hides every note under that folder. Leading `./` or `/` and trailing `/` are ignored, so `archive`, `archive/` and `./archive` are the same folder; `archive-notes.md` is a different note and is not hidden. The list view, editor and link navigation keep showing excluded notes.
+
+```toml
+[search]
+exclude = ["archive", "projects/old-plan.md"]
+```
+
 ### `[graf]`
 
 | Option | Type | Default | Description |

@@ -67,6 +67,28 @@ impl SearchQuery {
     }
 }
 
+/// Returns true when `id` names a note hidden from note search by one of the
+/// configured `search.exclude` entries.
+///
+/// Each entry is a vault-relative path. An entry hides the note whose id equals
+/// it, and when the entry names a folder it hides every note under that folder.
+/// Leading `./` or `/` and trailing `/` are ignored; empty entries match nothing.
+pub fn is_excluded_from_search(id: &str, exclude: &[String]) -> bool {
+    let id = id.trim_start_matches("./").trim_start_matches('/');
+    exclude.iter().any(|entry| {
+        let entry = entry
+            .trim()
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .trim_end_matches('/');
+        !entry.is_empty()
+            && (id == entry
+                || id
+                    .strip_prefix(entry)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
 fn find_filter_tokens(s: &str) -> Vec<(usize, &'static str)> {
     let spaced = [" f:", " g:", " p:", " t:", " sn:"];
     let bare = ["f:", "g:", "p:", "t:", "sn:"];
@@ -241,6 +263,26 @@ mod tests {
         assert!(!query.matches_filters("workshop", &["Rust".into()], true));
         assert!(!query.matches_filters("work", &["Rust".into()], false));
         assert!(!query.matches_filters("work", &["other".into()], true));
+    }
+
+    #[test]
+    fn search_exclusions_match_exact_notes_and_folder_subtrees() {
+        let exclude = vec![
+            "archive".to_string(),
+            "/notes/old.md".to_string(),
+            "./drafts/".to_string(),
+            "  ".to_string(),
+        ];
+        assert!(is_excluded_from_search("archive", &exclude));
+        assert!(is_excluded_from_search("archive/old.md", &exclude));
+        assert!(is_excluded_from_search("archive/sub/deep.md", &exclude));
+        assert!(is_excluded_from_search("notes/old.md", &exclude));
+        assert!(is_excluded_from_search("drafts/today.md", &exclude));
+        assert!(is_excluded_from_search("./archive/old.md", &exclude));
+        assert!(!is_excluded_from_search("archive-notes.md", &exclude));
+        assert!(!is_excluded_from_search("keep.md", &exclude));
+        assert!(!is_excluded_from_search("notes/old.md.bak", &exclude));
+        assert!(!is_excluded_from_search("archive/old.md", &[]));
     }
 
     #[test]
